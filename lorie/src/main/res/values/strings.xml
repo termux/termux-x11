@@ -108,6 +108,8 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="lorie_pref_storeSecondaryDisplayPreferencesSeparately_summary">Open this screen on display you want to configure</string>
 
     <string name="lorie_pref_adjustHeightForEK">Prevent extra keys bar from covering the display</string>
+    <string name="lorie_pref_hideEKBarWithoutIme">Hide extra keys bar with the soft keyboard</string>
+    <string name="lorie_pref_hideEKBarWithoutIme_summary">Show it only while the soft keyboard is shown</string>
     <string name="lorie_pref_useTermuxEKBarBehaviour">Deactivate special keys on additional key bar after each keypress</string>
     <string name="lorie_pref_useTermuxEKBarBehaviour_summary">Use long-tap to lock special keys</string>
     <string name="lorie_pref_ekbarPosition">Position</string>
@@ -130,4 +132,5 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="lorie_pref_summary_requiresTrackpadAndNative">Requires "Touchscreen input mode" to be "Trackpad" and "Display resolution mode" to be not "native"</string>
     <string name="lorie_pref_summary_screenIdleTimeoutConflict">⚠️ System screen timeout (%s) is longer and takes priority</string>
     <string name="lorie_pref_screenIdleTimeoutSystem">System (%s)</string>
+    <string name="lorie_pref_summary_followsReseed">Follows "Reseed screen while soft keyboard is open" while the bar is shown with the soft keyboard</string>
 </resources>

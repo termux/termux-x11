@@ -916,7 +916,8 @@ public class MainActivity extends AppCompatActivity {
         final ViewPager pager = getTerminalToolbarViewPager();
         ViewGroup parent = (ViewGroup) pager.getParent();
 
-        boolean showNow = !isInPictureInPictureMode && getLorieView().connected() && prefs.showAdditionalKbd.get() && prefs.additionalKbdVisible.get();
+        boolean showNow = !isInPictureInPictureMode && getLorieView().connected() && prefs.showAdditionalKbd.get()
+                && prefs.additionalKbdVisible.get() && (imeShown || !prefs.hideEKBarWithoutIme.get());
 
         pager.setVisibility(showNow ? View.VISIBLE : View.INVISIBLE);
 
@@ -985,7 +986,11 @@ public class MainActivity extends AppCompatActivity {
             }
             pager.setLayoutParams(layoutParams);
 
-            ekbarContentInset = prefs.adjustHeightForEK.get() && showNow ? layoutParams.height : 0;
+            // A bar tied to the keyboard follows the screen reseeding of the keyboard itself, so that
+            // the screen either keeps its size or is never covered by the bar.
+            boolean adjustHeight = prefs.hideEKBarWithoutIme.get()
+                    ? prefs.Reseed.get() : prefs.adjustHeightForEK.get();
+            ekbarContentInset = adjustHeight && showNow ? layoutParams.height : 0;
             applyContentInsets();
             makeSureHelpersAreVisibleAndInScreenBounds();
         });
@@ -993,6 +998,7 @@ public class MainActivity extends AppCompatActivity {
 
     private int ekbarContentInset = 0;
     private int imeHeight = 0;
+    private boolean imeShown = false;
 
     private void applyContentInsets() {
         int pos = getPagerPosition();
@@ -1018,13 +1024,18 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    public void setImeHeight(int height) {
+    public void setIme(int height, boolean shown) {
+        boolean affectsExtraKeys = imeShown != shown && prefs.hideEKBarWithoutIme.get();
         // Reported on every insets dispatch, but relaying out the bar for it must not become a loop.
-        if (imeHeight == height)
+        if (imeHeight == height && imeShown == shown)
             return;
 
         imeHeight = height;
-        setTerminalToolbarViewLayout();
+        imeShown = shown;
+        if (affectsExtraKeys)
+            setTerminalToolbarView();
+        else
+            setTerminalToolbarViewLayout();
     }
 
     public void toggleExtraKeys(boolean visible, boolean saveState) {

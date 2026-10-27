@@ -38,6 +38,8 @@ void lorieSyncLockKeysState(uint8_t state);
 void lorieReleaseAllKeys(void);
 void lorieWakeServer(void);
 void lorieChoreographerFrameCallback(__unused long t, AChoreographer* d);
+Bool lorieGlamorInit(ScreenPtr screen);
+void lorieGlamorFinish(void);
 void lorieActivityConnected(void);
 void lorieSendSharedServerState(int memfd);
 void lorieRegisterBuffer(LorieBuffer* buffer);

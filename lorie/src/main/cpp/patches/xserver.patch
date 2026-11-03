@@ -104,6 +104,24 @@
      EXA_POST_FALLBACK(pScreen);
  }
  
++++ ./glamor/glamor.c
+@@ -493,6 +493,16 @@
+         if (!texture_only) {
+             glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_format);
+             glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &read_type);
++            if (format != read_format || type != read_type) {
++                char pixel[4];
++
++                while (glGetError() != GL_NO_ERROR);
++                glReadPixels(0, 0, 1, 1, format, type, pixel);
++                if (glGetError() == GL_NO_ERROR) {
++                    read_format = format;
++                    read_type = type;
++                }
++            }
+         }
+ 
+         glDeleteTextures(1, &tex);
 +++ ./glamor/glamor_composite_glyphs.c
 @@ -180,16 +180,13 @@
  static const glamor_facet glamor_facet_composite_glyphs_es300 = {

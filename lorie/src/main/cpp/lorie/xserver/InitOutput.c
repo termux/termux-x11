@@ -1434,7 +1434,7 @@ static LorieBuffer *lorieReceiveSocketBuffer(int fd, AHardwareBuffer_Desc *desc)
 }
 
 static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *fds, CARD16 width, CARD16 height,
-                                    const CARD32 *strides, const CARD32 *offsets, CARD8 depth, __unused CARD8 bpp, CARD64 modifier) {
+                                    const CARD32 *strides, const CARD32 *offsets, CARD8 depth, CARD8 bpp, CARD64 modifier) {
 #define fail(msg, ...) do { log(ERROR, msg, ##__VA_ARGS__); goto fail; } while(0)
 #define check(cond, msg, ...) if ((cond)) fail(msg, ##__VA_ARGS__)
     const CARD64 AHARDWAREBUFFER_SOCKET_FD = 1255;
@@ -1446,47 +1446,48 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
     AHardwareBuffer_Desc desc = {0};
     PixmapPtr pixmap = NullPixmap;
     LoriePixmapPriv *priv = NULL;
+    CARD32 stride = strides[0];
 
     check(num_fds > 1, "DRI3: More than 1 fd");
     check(!rawFd && modifier != AHARDWAREBUFFER_SOCKET_FD && modifier != AHARDWAREBUFFER_FLIPPED_SOCKET_FD &&
           modifier != AHARDWAREBUFFER_SOCKET_FD_RGBA, "DRI3: Modifier is not RAW_MMAPPABLE_FD or AHARDWAREBUFFER_SOCKET_FD");
-    check(glamor && rawFd, "DRI3: raw fd buffers are not supported with glamor");
 
-    pixmap = glamor ? screen->CreatePixmap(screen, width, height, depth, GLAMOR_CREATE_PIXMAP_NO_TEXTURE)
-                    : screen->CreatePixmap(screen, 0, 0, depth, 0);
+    pixmap = glamor && !rawFd ? screen->CreatePixmap(screen, width, height, depth, GLAMOR_CREATE_PIXMAP_NO_TEXTURE)
+                              : screen->CreatePixmap(screen, 0, 0, depth, 0);
     check(!pixmap, "DRI3: failed to create pixmap");
 
     priv = glamor ? calloc(1, sizeof(LoriePixmapPriv)) : exaGetPixmapDriverPrivate(pixmap);
     check(!priv, "DRI3: failed to obtain pixmap private");
 
     priv->imported = true;
+    priv->flipped = modifier == AHARDWAREBUFFER_FLIPPED_SOCKET_FD;
 
     if (rawFd) {
-        check(!(priv->buffer = LorieBuffer_wrapFileDescriptor(width, strides[0]/4, height, AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM, fds[0], offsets[0])), "DRI3: LorieBuffer_wrapAHardwareBuffer failed.");
-        screen->ModifyPixmapHeader(pixmap, width, height, 0, 0, strides[0], NULL);
-        if (lorieServerDebugEnabled)
-            log(INFO, "DRI3: imported raw fd, modifier %llu, %ux%u stride %u", (unsigned long long) modifier, width, height, strides[0]);
-        return pixmap;
+        check(!(priv->buffer = LorieBuffer_wrapFileDescriptor(width, strides[0]/4, height, AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM, fds[0], offsets[0])), "DRI3: LorieBuffer_wrapFileDescriptor failed.");
+    } else {
+        check(!(priv->buffer = lorieReceiveSocketBuffer(fds[0], &desc)), "DRI3: failed to import AHardwareBuffer");
+        stride = desc.stride * 4;
+        if (modifier == AHARDWAREBUFFER_SOCKET_FD_RGBA) {
+            check(desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM, "DRI3: AHARDWAREBUFFER_SOCKET_FD_RGBA: AHardwareBuffer must be R8G8B8A8 or R8G8B8X8");
+            LorieBuffer_setRgbaContent(priv->buffer);
+        }
     }
 
-    priv->flipped = modifier == AHARDWAREBUFFER_FLIPPED_SOCKET_FD;
-    check(!(priv->buffer = lorieReceiveSocketBuffer(fds[0], &desc)), "DRI3: failed to import AHardwareBuffer");
-    if (modifier == AHARDWAREBUFFER_SOCKET_FD_RGBA) {
-        check(desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM, "DRI3: AHARDWAREBUFFER_SOCKET_FD_RGBA: AHardwareBuffer must be R8G8B8A8 or R8G8B8X8");
-        LorieBuffer_setRgbaContent(priv->buffer);
-    }
-
-    if (glamor) {
+    if (glamor && !rawFd) {
         LorieBuffer_attachToGL(priv->buffer);
         if (LorieBuffer_isRgba(priv->buffer))
             lorieGlamorSwapRedBlue(LorieBuffer_getGLTextureId(priv->buffer));
         glamor_set_pixmap_texture(pixmap, LorieBuffer_getGLTextureId(priv->buffer));
         dixSetPrivate(&pixmap->devPrivates, &lorieGlamorBufferKey, priv);
+    } else if (glamor) {
+        priv->mem = LorieBuffer_description(priv->buffer)->data;
+        screen->ModifyPixmapHeader(pixmap, width, height, depth, bpp, stride, priv->mem);
+        dixSetPrivate(&pixmap->devPrivates, &lorieGlamorBufferKey, priv);
     } else
-        screen->ModifyPixmapHeader(pixmap, width, height, 0, 0, desc.stride * 4, NULL);
+        screen->ModifyPixmapHeader(pixmap, width, height, 0, 0, stride, NULL);
 
     if (lorieServerDebugEnabled)
-        log(INFO, "DRI3: imported AHardwareBuffer, modifier %llu, %ux%u stride %u", (unsigned long long) modifier, desc.width, desc.height, desc.stride);
+        log(INFO, "DRI3: imported %s, modifier %llu, %ux%u stride %u", rawFd ? "raw fd" : "AHardwareBuffer", (unsigned long long) modifier, width, height, stride);
 
     return pixmap;
 

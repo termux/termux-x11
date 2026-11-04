@@ -154,6 +154,72 @@ void lorieGlamorFinish(void) {
     glFinish();
 }
 
+void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count) {
+    const BoxRec *boxes = rects;
+    static const char *vertexSource = "#version 300 es\n"
+        "void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
+    static const char *fragmentSource = "#version 300 es\n"
+        "precision highp float;\nuniform highp sampler2D source;\nout vec4 color;\n"
+        "void main() { color = vec4(texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n";
+    static GLuint program, framebuffer, vao;
+    GLint savedProgram, savedFramebuffer, savedVao, savedTexture, savedActive, savedViewport[4], savedScissorBox[4];
+    GLboolean savedScissor = glIsEnabled(GL_SCISSOR_TEST), savedBlend = glIsEnabled(GL_BLEND);
+
+    if (!sourceTexture || !destinationTexture || count <= 0)
+        return;
+
+    if (!program) {
+        GLuint vs = glCreateShader(GL_VERTEX_SHADER), fs = glCreateShader(GL_FRAGMENT_SHADER);
+        program = glCreateProgram();
+        glShaderSource(vs, 1, &vertexSource, NULL);
+        glCompileShader(vs);
+        glShaderSource(fs, 1, &fragmentSource, NULL);
+        glCompileShader(fs);
+        glAttachShader(program, vs);
+        glAttachShader(program, fs);
+        glLinkProgram(program);
+        glDeleteShader(vs);
+        glDeleteShader(fs);
+        glGenFramebuffers(1, &framebuffer);
+        lorieGl.genVertexArrays(1, &vao);
+    }
+
+    glGetIntegerv(GL_CURRENT_PROGRAM, &savedProgram);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &savedFramebuffer);
+    glGetIntegerv(GL_VERTEX_ARRAY_BINDING, &savedVao);
+    glGetIntegerv(GL_ACTIVE_TEXTURE, &savedActive);
+    glGetIntegerv(GL_VIEWPORT, savedViewport);
+    glGetIntegerv(GL_SCISSOR_BOX, savedScissorBox);
+    glActiveTexture(GL_TEXTURE0);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
+
+    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destinationTexture, 0);
+    glUseProgram(program);
+    lorieGl.bindVertexArray(vao);
+    glBindTexture(GL_TEXTURE_2D, sourceTexture);
+    glViewport(0, 0, width, height);
+    glDisable(GL_BLEND);
+    glEnable(GL_SCISSOR_TEST);
+    for (int i = 0; i < count; i++) {
+        glScissor(boxes[i].x1, boxes[i].y1, boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1);
+        glDrawArrays(GL_TRIANGLES, 0, 3);
+    }
+
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, 0, 0);
+    glBindTexture(GL_TEXTURE_2D, savedTexture);
+    glActiveTexture(savedActive);
+    glViewport(savedViewport[0], savedViewport[1], savedViewport[2], savedViewport[3]);
+    lorieGl.bindVertexArray(savedVao);
+    glUseProgram(savedProgram);
+    glBindFramebuffer(GL_FRAMEBUFFER, savedFramebuffer);
+    glScissor(savedScissorBox[0], savedScissorBox[1], savedScissorBox[2], savedScissorBox[3]);
+    if (!savedScissor)
+        glDisable(GL_SCISSOR_TEST);
+    if (savedBlend)
+        glEnable(GL_BLEND);
+}
+
 int lorieGlamorExportFence(void) {
     int fd = -1;
     EGLSyncKHR sync = lorieGl.eglCreateSync(lorieEglDisplay, EGL_SYNC_NATIVE_FENCE_ANDROID, NULL);

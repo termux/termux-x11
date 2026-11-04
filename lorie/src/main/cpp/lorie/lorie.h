@@ -42,6 +42,7 @@ Bool lorieGlamorInit(ScreenPtr screen);
 void lorieGlamorFinish(void);
 int lorieGlamorExportFence(void);
 void lorieGlamorSwapRedBlue(unsigned int texture);
+void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *boxes, int count);
 void lorieActivityConnected(void);
 void lorieSendSharedServerState(int memfd);
 void lorieRegisterBuffer(LorieBuffer* buffer);

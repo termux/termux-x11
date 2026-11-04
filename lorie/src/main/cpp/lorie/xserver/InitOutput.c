@@ -571,9 +571,12 @@ static void lorieCollectDamage(void) {
     if ((!pvfb->glamor && (!priv || !priv->buffer)) || !RegionNotEmpty(DamageRegion(pvfb->damage)))
         return;
 
-    if (pvfb->glamor)
+    if (pvfb->glamor) {
+        RegionPtr damage = DamageRegion(pvfb->damage);
+        lorieGlamorResolve(glamor_get_pixmap_texture(pScreenPtr->devPrivate), LorieBuffer_getGLTextureId(lorieGlamorRootBuffer),
+                           pvfb->root.width, pvfb->root.height, RegionRects(damage), RegionNumRects(damage));
         lorieGlamorFinish();
-    else if (LorieBuffer_description(priv->buffer)->type == LORIEBUFFER_FD)
+    } else if (LorieBuffer_description(priv->buffer)->type == LORIEBUFFER_FD)
         lorieMarkDamagedRows(DamageRegion(pvfb->damage));
     DamageEmpty(pvfb->damage);
     pvfb->state->drawRequested = TRUE;
@@ -634,12 +637,11 @@ static PixmapPtr lorieCreateRootPixmap(ScreenPtr pScreen, int width, int height)
     if (!pvfb->glamor)
         return pScreen->CreatePixmap(pScreen, width, height, pScreen->rootDepth, CREATE_PIXMAP_USAGE_LORIEBUFFER_BACKED);
 
-    pixmap = pScreen->CreatePixmap(pScreen, width, height, pScreen->rootDepth, GLAMOR_CREATE_PIXMAP_NO_TEXTURE);
+    pixmap = pScreen->CreatePixmap(pScreen, width, height, pScreen->rootDepth, 0);
     lorieGlamorRootBuffer = LorieBuffer_allocate(width, height, AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, LORIEBUFFER_AHARDWAREBUFFER);
     if (!pixmap || !lorieGlamorRootBuffer)
         return NULL;
     LorieBuffer_attachToGL(lorieGlamorRootBuffer);
-    glamor_set_pixmap_texture(pixmap, LorieBuffer_getGLTextureId(lorieGlamorRootBuffer));
     LorieBuffer_setRgbaContent(lorieGlamorRootBuffer);
     return pixmap;
 }

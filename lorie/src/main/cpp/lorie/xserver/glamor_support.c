@@ -154,13 +154,13 @@ void lorieGlamorFinish(void) {
     glFinish();
 }
 
-void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count, int flags) {
+static void lorieGlamorBlit(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count, int deltaX, int deltaY, int flags) {
     const BoxRec *boxes = rects;
     static const char *vertexSource = "#version 300 es\n"
         "void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
     static const char *fragmentSource = "#version 300 es\n"
-        "precision highp float;\nuniform highp sampler2D source;\nuniform int flags;\nout vec4 color;\n"
-        "void main() { vec4 c = texelFetch(source, ivec2(gl_FragCoord.xy), 0); if ((flags & 1) != 0) c = c.bgra; if ((flags & 2) != 0) c.a = 1.0; color = c; }\n";
+        "precision highp float;\nuniform highp sampler2D source;\nuniform int flags;\nuniform ivec2 delta;\nout vec4 color;\n"
+        "void main() { vec4 c = texelFetch(source, ivec2(gl_FragCoord.xy) + delta, 0); if ((flags & 1) != 0) c = c.bgra; if ((flags & 2) != 0) c.a = 1.0; color = c; }\n";
     static GLuint program, framebuffer, vao;
     GLint savedProgram, savedFramebuffer, savedVao, savedTexture, savedActive, savedViewport[4], savedScissorBox[4];
     GLboolean savedScissor = glIsEnabled(GL_SCISSOR_TEST), savedBlend = glIsEnabled(GL_BLEND);
@@ -197,6 +197,7 @@ void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationText
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destinationTexture, 0);
     glUseProgram(program);
     glUniform1i(glGetUniformLocation(program, "flags"), flags);
+    glUniform2i(glGetUniformLocation(program, "delta"), deltaX, deltaY);
     lorieGl.bindVertexArray(vao);
     glBindTexture(GL_TEXTURE_2D, sourceTexture);
     glViewport(0, 0, width, height);
@@ -221,9 +222,13 @@ void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationText
         glEnable(GL_BLEND);
 }
 
+void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count, int flags) {
+    lorieGlamorBlit(sourceTexture, destinationTexture, width, height, rects, count, 0, 0, flags);
+}
+
 static void lorieGlamorCopyFull(unsigned int source, unsigned int destination, int width, int height, int flags) {
     BoxRec box = { 0, 0, width, height };
-    lorieGlamorResolve(source, destination, width, height, &box, 1, flags);
+    lorieGlamorBlit(source, destination, width, height, &box, 1, 0, 0, flags);
 }
 
 glamor_pixmap_fbo *lorieGlamorFboForReadback(glamor_pixmap_fbo *fbo) {
@@ -236,7 +241,85 @@ glamor_pixmap_fbo *lorieGlamorFboForReadback(glamor_pixmap_fbo *fbo) {
     return fbo->shadow;
 }
 
+static GLuint stagingTexture, stagingFramebuffer;
+static int stagingWidth, stagingHeight;
+static glamor_pixmap_fbo *stagingOwner;
+static Bool stagingValid;
+
+static void lorieGlamorEnsureStaging(int width, int height, GLenum format, GLenum type) {
+    if (width <= stagingWidth && height <= stagingHeight)
+        return;
+    stagingValid = FALSE;
+    if (!stagingTexture) {
+        glGenTextures(1, &stagingTexture);
+        glGenFramebuffers(1, &stagingFramebuffer);
+    }
+    stagingWidth = width > stagingWidth ? width : stagingWidth;
+    stagingHeight = height > stagingHeight ? height : stagingHeight;
+    glBindTexture(GL_TEXTURE_2D, stagingTexture);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexImage2D(GL_TEXTURE_2D, 0, format, stagingWidth, stagingHeight, 0, format, type, NULL);
+    glBindFramebuffer(GL_FRAMEBUFFER, stagingFramebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, stagingTexture, 0);
+}
+
+void lorieGlamorTexSubImage(glamor_pixmap_fbo *fbo, int x, int y, int w, int h, GLenum format, GLenum type, const void *pixels) {
+    GLint savedTexture, savedFramebuffer;
+    BoxRec box = { x, y, x + w, y + h };
+
+    if (!fbo->rgba) {
+        glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, format, type, pixels);
+        return;
+    }
+
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &savedFramebuffer);
+    lorieGlamorEnsureStaging(w, h, format, type);
+    stagingValid = FALSE;
+    glBindTexture(GL_TEXTURE_2D, stagingTexture);
+    glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, w, h, format, type, pixels);
+    glBindTexture(GL_TEXTURE_2D, savedTexture);
+    glBindFramebuffer(GL_FRAMEBUFFER, savedFramebuffer);
+    lorieGlamorBlit(stagingTexture, fbo->tex, fbo->width, fbo->height, &box, 1, -x, -y, 0);
+}
+
+void lorieGlamorReadPixels(glamor_pixmap_fbo *fbo, int x, int y, int w, int h, GLenum format, GLenum type, void *pixels) {
+    GLint savedFramebuffer, savedTexture;
+    BoxRec box = { 0, 0, fbo->width, fbo->height };
+
+    if (!fbo->rgba) {
+        glReadPixels(x, y, w, h, format, type, pixels);
+        return;
+    }
+
+    glGetIntegerv(GL_FRAMEBUFFER_BINDING, &savedFramebuffer);
+    glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
+    lorieGlamorEnsureStaging(fbo->width, fbo->height, format, type);
+    glBindTexture(GL_TEXTURE_2D, savedTexture);
+    if (stagingOwner != fbo || !stagingValid) {
+        lorieGlamorBlit(fbo->tex, stagingTexture, stagingWidth, stagingHeight, &box, 1, 0, 0, 0);
+        stagingOwner = fbo;
+        stagingValid = TRUE;
+    }
+    glBindFramebuffer(GL_FRAMEBUFFER, stagingFramebuffer);
+    glReadPixels(x, y, w, h, format, type, pixels);
+    glBindFramebuffer(GL_FRAMEBUFFER, savedFramebuffer);
+}
+
+void lorieGlamorMarkRgba(void *pixmapPtr) {
+    PixmapPtr pixmap = pixmapPtr;
+    glamor_pixmap_private *priv = glamor_get_pixmap_private(pixmap);
+
+    if (priv && priv->fbo) {
+        priv->fbo->rgba = TRUE;
+        stagingValid = FALSE;
+    }
+}
+
 glamor_pixmap_fbo *lorieGlamorFboForWrite(glamor_pixmap_fbo *fbo) {
+    if (fbo == stagingOwner)
+        stagingValid = FALSE;
     if (!fbo->shadow)
         return fbo;
     if (!fbo->shadow_valid) {

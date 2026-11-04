@@ -169,18 +169,21 @@
      glViewport(x0, y0, width, height);
  }
 +++ ./glamor/glamor_priv.h
-@@ -368,8 +368,15 @@
+@@ -368,8 +368,18 @@
      int width; /**< width in pixels */
      int height; /**< height in pixels */
      Bool is_red;
 +    struct glamor_pixmap_fbo *shadow;
 +    Bool shadow_valid;
 +    Bool shadow_dirty;
++    Bool rgba;
  } glamor_pixmap_fbo;
  
 +glamor_pixmap_fbo *lorieGlamorFboForWrite(glamor_pixmap_fbo *fbo);
 +glamor_pixmap_fbo *lorieGlamorFboForReadback(glamor_pixmap_fbo *fbo);
 +void lorieGlamorFboForRead(glamor_pixmap_fbo *fbo);
++void lorieGlamorTexSubImage(glamor_pixmap_fbo *fbo, int x, int y, int w, int h, GLenum format, GLenum type, const void *pixels);
++void lorieGlamorReadPixels(glamor_pixmap_fbo *fbo, int x, int y, int w, int h, GLenum format, GLenum type, void *pixels);
 +
  typedef struct glamor_pixmap_clipped_regions {
      int block_idx;
@@ -194,6 +197,15 @@
          glBindFramebuffer(GL_FRAMEBUFFER, fbo->fb);
          glPixelStorei(GL_PACK_ALIGNMENT, 4);
  
+@@ -231,7 +232,7 @@
+             if (y >= box->y2)
+                 continue;
+ 
+-            glReadPixels(x1 - box->x1, y - box->y1, x2 - x1, 1,
++            lorieGlamorReadPixels(fbo, x1 - box->x1, y - box->y1, x2 - x1, 1,
+                          f->format, f->type, l);
+         }
+     }
 @@ -293,7 +294,9 @@
          BoxPtr              box = glamor_pixmap_box_at(pixmap_priv, box_index);
          glamor_pixmap_fbo  *fbo = glamor_pixmap_fbo_at(pixmap_priv, box_index);
@@ -205,6 +217,15 @@
  
          s = src;
          for (n = 0; n < numPoints; n++) {
+@@ -342,7 +345,7 @@
+                 if (y1 >= box->y2)
+                     continue;
+ 
+-                glTexSubImage2D(GL_TEXTURE_2D, 0,
++                lorieGlamorTexSubImage(wfbo,
+                                 x1 - box->x1, y1 - box->y1, x2 - x1, 1,
+                                 f->format, f->type,
+                                 l);
 +++ ./glamor/glamor_transfer.c
 @@ -52,7 +52,9 @@
          BoxPtr                  boxes = in_boxes;
@@ -217,6 +238,23 @@
  
          while (nbox--) {
  
+@@ -72,14 +74,14 @@
+ 
+             if (glamor_priv->has_unpack_subimage ||
+                 x2 - x1 == byte_stride / bytes_per_pixel) {
+-                glTexSubImage2D(GL_TEXTURE_2D, 0,
++                lorieGlamorTexSubImage(wfbo,
+                                 x1 - box->x1, y1 - box->y1,
+                                 x2 - x1, y2 - y1,
+                                 f->format, f->type,
+                                 bits + ofs);
+             } else {
+                 for (; y1 < y2; y1++, ofs += byte_stride)
+-                    glTexSubImage2D(GL_TEXTURE_2D, 0,
++                    lorieGlamorTexSubImage(wfbo,
+                                     x1 - box->x1, y1 - box->y1,
+                                     x2 - x1, 1,
+                                     f->format, f->type,
 @@ -153,6 +155,7 @@
  
          /* This should not be called on GLAMOR_FBO_NO_FBO-allocated pixmaps. */
@@ -225,6 +263,19 @@
          glBindFramebuffer(GL_FRAMEBUFFER, fbo->fb);
  
          while (nbox--) {
+@@ -172,10 +175,10 @@
+ 
+             if (glamor_priv->has_pack_subimage ||
+                 x2 - x1 == byte_stride / bytes_per_pixel) {
+-                glReadPixels(x1 - box->x1, y1 - box->y1, x2 - x1, y2 - y1, f->format, f->type, bits + ofs);
++                lorieGlamorReadPixels(fbo, x1 - box->x1, y1 - box->y1, x2 - x1, y2 - y1, f->format, f->type, bits + ofs);
+             } else {
+                 for (; y1 < y2; y1++, ofs += byte_stride)
+-                    glReadPixels(x1 - box->x1, y1 - box->y1, x2 - x1, 1, f->format, f->type, bits + ofs);
++                    lorieGlamorReadPixels(fbo, x1 - box->x1, y1 - box->y1, x2 - x1, 1, f->format, f->type, bits + ofs);
+             }
+         }
+     }
 +++ ./include/os.h
 @@ -557,6 +557,10 @@
  extern _X_EXPORT void

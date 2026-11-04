@@ -70,7 +70,9 @@ static LorieBuffer *lorieGlamorRootBuffer;
 #define lorieRootBuffer() (pvfb->glamor ? lorieGlamorRootBuffer : LORIE_BUFFER_FROM_PIXMAP(pScreenPtr->devPrivate))
 static DevPrivateKeyRec lorieGlamorBufferKey;
 static DestroyPixmapProcPtr lorieGlamorSavedDestroyPixmap;
+static CreatePixmapProcPtr lorieGlamorSavedCreatePixmap;
 static Bool lorieGlamorDestroyPixmap(PixmapPtr pixmap);
+static PixmapPtr lorieGlamorCreatePixmap(ScreenPtr screen, int width, int height, int depth, unsigned usage);
 static Bool lorieAccelInit(ScreenPtr screen);
 
 typedef struct {
@@ -1378,6 +1380,34 @@ Bool lorieCopyFenceSignaled(int fd) {
     return poll(&pfd, 1, 0) != 0;
 }
 
+static PixmapPtr lorieGlamorCreatePixmap(ScreenPtr screen, int width, int height, int depth, unsigned usage) {
+    PixmapPtr pixmap;
+    LoriePixmapPriv *priv;
+
+    if (usage != CREATE_PIXMAP_USAGE_BACKING_PIXMAP || width <= 0 || height <= 0 || (depth != 24 && depth != 32) || !getenv("TX11_RGBA_BACKING"))
+        return lorieGlamorSavedCreatePixmap(screen, width, height, depth, usage);
+
+    pixmap = lorieGlamorSavedCreatePixmap(screen, width, height, depth, GLAMOR_CREATE_PIXMAP_NO_TEXTURE);
+    priv = pixmap ? calloc(1, sizeof(LoriePixmapPriv)) : NULL;
+    if (priv)
+        priv->buffer = LorieBuffer_allocate(width, height, depth == 32 ? AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM : AHARDWAREBUFFER_FORMAT_R8G8B8X8_UNORM, LORIEBUFFER_AHARDWAREBUFFER);
+    if (!priv || !priv->buffer) {
+        free(priv);
+        if (pixmap)
+            screen->DestroyPixmap(pixmap);
+        return lorieGlamorSavedCreatePixmap(screen, width, height, depth, usage);
+    }
+
+    LorieBuffer_setRgbaContent(priv->buffer);
+    LorieBuffer_attachToGL(priv->buffer);
+    glamor_set_pixmap_texture(pixmap, LorieBuffer_getGLTextureId(priv->buffer));
+    lorieGlamorMarkRgba(pixmap);
+    dixSetPrivate(&pixmap->devPrivates, &lorieGlamorBufferKey, priv);
+    if (lorieServerDebugEnabled)
+        log(INFO, "Created RGBA backing pixmap %dx%d depth %d", width, height, depth);
+    return pixmap;
+}
+
 static Bool lorieGlamorDestroyPixmap(PixmapPtr pixmap) {
     ScreenPtr screen = pixmap->drawable.pScreen;
     LoriePixmapPriv *priv = pixmap->refcnt == 1 ? dixLookupPrivate(&pixmap->devPrivates, &lorieGlamorBufferKey) : NULL;
@@ -1402,6 +1432,8 @@ static Bool lorieAccelInit(ScreenPtr screen) {
 
     lorieGlamorSavedDestroyPixmap = screen->DestroyPixmap;
     screen->DestroyPixmap = lorieGlamorDestroyPixmap;
+    lorieGlamorSavedCreatePixmap = screen->CreatePixmap;
+    screen->CreatePixmap = lorieGlamorCreatePixmap;
     return TRUE;
 }
 

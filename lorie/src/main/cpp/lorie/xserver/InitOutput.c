@@ -625,6 +625,8 @@ static CARD32 lorieFramecounter(unused OsTimerPtr timer, unused CARD32 time, unu
         log(INFO, "%d frames in 5.0 seconds = %.1f FPS",
             pvfb->state->renderedFrames, ((float) pvfb->state->renderedFrames) / 5);
     pvfb->state->renderedFrames = 0;
+    if (pvfb->glamor && lorieServerDebugEnabled)
+        lorieGlamorDumpStats();
     return 5000;
 }
 

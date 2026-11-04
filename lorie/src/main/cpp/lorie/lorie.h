@@ -45,6 +45,7 @@ void lorieGlamorSwapRedBlue(unsigned int texture);
 void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *boxes, int count, int flags);
 void lorieGlamorAttachShadow(void *pixmap);
 void lorieGlamorMarkRgba(void *pixmap);
+void lorieGlamorDumpStats(void);
 void lorieActivityConnected(void);
 void lorieSendSharedServerState(int memfd);
 void lorieRegisterBuffer(LorieBuffer* buffer);

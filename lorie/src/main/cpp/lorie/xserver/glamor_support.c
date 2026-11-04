@@ -246,6 +246,15 @@ static int stagingWidth, stagingHeight;
 static glamor_pixmap_fbo *stagingOwner;
 static Bool stagingValid;
 
+static struct { unsigned upload, uploadRgba, download, downloadRgba, blit; unsigned long uploadPixels, downloadPixels; } stats;
+
+void lorieGlamorDumpStats(void) {
+    if (stats.upload || stats.download || stats.blit)
+        glog("transfers/5s: upload %u (rgba %u, %lu px), download %u (rgba %u, %lu px), blits %u",
+             stats.upload, stats.uploadRgba, stats.uploadPixels, stats.download, stats.downloadRgba, stats.downloadPixels, stats.blit);
+    memset(&stats, 0, sizeof(stats));
+}
+
 static void lorieGlamorEnsureStaging(int width, int height, GLenum format, GLenum type) {
     if (width <= stagingWidth && height <= stagingHeight)
         return;
@@ -268,10 +277,14 @@ void lorieGlamorTexSubImage(glamor_pixmap_fbo *fbo, int x, int y, int w, int h, 
     GLint savedTexture, savedFramebuffer;
     BoxRec box = { x, y, x + w, y + h };
 
+    stats.upload++;
+    stats.uploadPixels += (unsigned long) w * h;
     if (!fbo->rgba) {
         glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, format, type, pixels);
         return;
     }
+    stats.uploadRgba++;
+    stats.blit++;
 
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &savedFramebuffer);
@@ -288,16 +301,20 @@ void lorieGlamorReadPixels(glamor_pixmap_fbo *fbo, int x, int y, int w, int h, G
     GLint savedFramebuffer, savedTexture;
     BoxRec box = { 0, 0, fbo->width, fbo->height };
 
+    stats.download++;
+    stats.downloadPixels += (unsigned long) w * h;
     if (!fbo->rgba) {
         glReadPixels(x, y, w, h, format, type, pixels);
         return;
     }
+    stats.downloadRgba++;
 
     glGetIntegerv(GL_FRAMEBUFFER_BINDING, &savedFramebuffer);
     glGetIntegerv(GL_TEXTURE_BINDING_2D, &savedTexture);
     lorieGlamorEnsureStaging(fbo->width, fbo->height, format, type);
     glBindTexture(GL_TEXTURE_2D, savedTexture);
     if (stagingOwner != fbo || !stagingValid) {
+        stats.blit++;
         lorieGlamorBlit(fbo->tex, stagingTexture, stagingWidth, stagingHeight, &box, 1, 0, 0, 0);
         stagingOwner = fbo;
         stagingValid = TRUE;

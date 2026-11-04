@@ -154,13 +154,13 @@ void lorieGlamorFinish(void) {
     glFinish();
 }
 
-void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count) {
+void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count, int flags) {
     const BoxRec *boxes = rects;
     static const char *vertexSource = "#version 300 es\n"
         "void main() { vec2 p = vec2(float((gl_VertexID << 1) & 2), float(gl_VertexID & 2)); gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
     static const char *fragmentSource = "#version 300 es\n"
-        "precision highp float;\nuniform highp sampler2D source;\nout vec4 color;\n"
-        "void main() { color = vec4(texelFetch(source, ivec2(gl_FragCoord.xy), 0).rgb, 1.0); }\n";
+        "precision highp float;\nuniform highp sampler2D source;\nuniform int flags;\nout vec4 color;\n"
+        "void main() { vec4 c = texelFetch(source, ivec2(gl_FragCoord.xy), 0); if ((flags & 1) != 0) c = c.bgra; if ((flags & 2) != 0) c.a = 1.0; color = c; }\n";
     static GLuint program, framebuffer, vao;
     GLint savedProgram, savedFramebuffer, savedVao, savedTexture, savedActive, savedViewport[4], savedScissorBox[4];
     GLboolean savedScissor = glIsEnabled(GL_SCISSOR_TEST), savedBlend = glIsEnabled(GL_BLEND);
@@ -196,6 +196,7 @@ void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationText
     glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
     glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, destinationTexture, 0);
     glUseProgram(program);
+    glUniform1i(glGetUniformLocation(program, "flags"), flags);
     lorieGl.bindVertexArray(vao);
     glBindTexture(GL_TEXTURE_2D, sourceTexture);
     glViewport(0, 0, width, height);
@@ -218,6 +219,49 @@ void lorieGlamorResolve(unsigned int sourceTexture, unsigned int destinationText
         glDisable(GL_SCISSOR_TEST);
     if (savedBlend)
         glEnable(GL_BLEND);
+}
+
+static void lorieGlamorCopyFull(unsigned int source, unsigned int destination, int width, int height, int flags) {
+    BoxRec box = { 0, 0, width, height };
+    lorieGlamorResolve(source, destination, width, height, &box, 1, flags);
+}
+
+glamor_pixmap_fbo *lorieGlamorFboForReadback(glamor_pixmap_fbo *fbo) {
+    if (!fbo->shadow)
+        return fbo;
+    if (!fbo->shadow_valid) {
+        lorieGlamorCopyFull(fbo->tex, fbo->shadow->tex, fbo->width, fbo->height, 0);
+        fbo->shadow_valid = TRUE;
+    }
+    return fbo->shadow;
+}
+
+glamor_pixmap_fbo *lorieGlamorFboForWrite(glamor_pixmap_fbo *fbo) {
+    if (!fbo->shadow)
+        return fbo;
+    if (!fbo->shadow_valid) {
+        lorieGlamorCopyFull(fbo->tex, fbo->shadow->tex, fbo->width, fbo->height, 0);
+        fbo->shadow_valid = TRUE;
+    }
+    fbo->shadow_dirty = TRUE;
+    return fbo->shadow;
+}
+
+void lorieGlamorFboForRead(glamor_pixmap_fbo *fbo) {
+    if (!fbo->shadow || !fbo->shadow_dirty)
+        return;
+    lorieGlamorCopyFull(fbo->shadow->tex, fbo->tex, fbo->width, fbo->height, 1);
+    fbo->shadow_dirty = FALSE;
+    fbo->shadow_valid = FALSE;
+}
+
+void lorieGlamorAttachShadow(void *pixmapPtr) {
+    PixmapPtr pixmap = pixmapPtr;
+    glamor_pixmap_private *priv = glamor_get_pixmap_private(pixmap);
+
+    if (priv && priv->fbo)
+        priv->fbo->shadow = glamor_create_fbo(glamor_get_screen_private(pixmap->drawable.pScreen), pixmap,
+                                              pixmap->drawable.width, pixmap->drawable.height, 0);
 }
 
 int lorieGlamorExportFence(void) {

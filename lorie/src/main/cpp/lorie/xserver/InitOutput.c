@@ -574,7 +574,7 @@ static void lorieCollectDamage(void) {
     if (pvfb->glamor) {
         RegionPtr damage = DamageRegion(pvfb->damage);
         lorieGlamorResolve(glamor_get_pixmap_texture(pScreenPtr->devPrivate), LorieBuffer_getGLTextureId(lorieGlamorRootBuffer),
-                           pvfb->root.width, pvfb->root.height, RegionRects(damage), RegionNumRects(damage));
+                           pvfb->root.width, pvfb->root.height, RegionRects(damage), RegionNumRects(damage), 2);
         lorieGlamorFinish();
     } else if (LorieBuffer_description(priv->buffer)->type == LORIEBUFFER_FD)
         lorieMarkDamagedRows(DamageRegion(pvfb->damage));
@@ -1480,6 +1480,8 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
         if (LorieBuffer_isRgba(priv->buffer))
             lorieGlamorSwapRedBlue(LorieBuffer_getGLTextureId(priv->buffer));
         glamor_set_pixmap_texture(pixmap, LorieBuffer_getGLTextureId(priv->buffer));
+        if (LorieBuffer_isRgba(priv->buffer))
+            lorieGlamorAttachShadow(pixmap);
         dixSetPrivate(&pixmap->devPrivates, &lorieGlamorBufferKey, priv);
     } else if (glamor) {
         priv->mem = LorieBuffer_description(priv->buffer)->data;

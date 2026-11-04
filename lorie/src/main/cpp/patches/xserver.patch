@@ -105,7 +105,15 @@
  }
  
 +++ ./glamor/glamor.c
-@@ -493,6 +493,16 @@
+@@ -167,6 +167,7 @@
+ glamor_bind_texture(glamor_screen_private *glamor_priv, GLenum texture,
+                     glamor_pixmap_fbo *fbo, Bool destination_red)
+ {
++    lorieGlamorFboForRead(fbo);
+     glActiveTexture(texture);
+     glBindTexture(GL_TEXTURE_2D, fbo->tex);
+ 
+@@ -493,6 +494,16 @@
          if (!texture_only) {
              glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_FORMAT, &read_format);
              glGetIntegerv(GL_IMPLEMENTATION_COLOR_READ_TYPE, &read_type);
@@ -141,6 +149,82 @@
      .fs_exec = ("       vec4 mask = texture(atlas, glyph_pos);\n"),
      .source_name = "source",
      .locations = glamor_program_location_atlas,
++++ ./glamor/glamor_fbo.c
+@@ -40,6 +40,8 @@
+         glDeleteFramebuffers(1, &fbo->fb);
+     if (fbo->tex)
+         glDeleteTextures(1, &fbo->tex);
++    if (fbo->shadow)
++        glamor_destroy_fbo(glamor_priv, fbo->shadow);
+ 
+     free(fbo);
+ }
++++ ./glamor/glamor_pixmap.c
+@@ -69,6 +69,7 @@
+ {
+     glamor_make_current(glamor_priv);
+ 
++    fbo = lorieGlamorFboForWrite(fbo);
+     glBindFramebuffer(GL_FRAMEBUFFER, fbo->fb);
+     glViewport(x0, y0, width, height);
+ }
++++ ./glamor/glamor_priv.h
+@@ -368,8 +368,15 @@
+     int width; /**< width in pixels */
+     int height; /**< height in pixels */
+     Bool is_red;
++    struct glamor_pixmap_fbo *shadow;
++    Bool shadow_valid;
++    Bool shadow_dirty;
+ } glamor_pixmap_fbo;
+ 
++glamor_pixmap_fbo *lorieGlamorFboForWrite(glamor_pixmap_fbo *fbo);
++glamor_pixmap_fbo *lorieGlamorFboForReadback(glamor_pixmap_fbo *fbo);
++void lorieGlamorFboForRead(glamor_pixmap_fbo *fbo);
++
+ typedef struct glamor_pixmap_clipped_regions {
+     int block_idx;
+     RegionPtr region;
++++ ./glamor/glamor_spans.c
+@@ -202,6 +202,7 @@
+         BoxPtr                  box = glamor_pixmap_box_at(pixmap_priv, box_index);
+         glamor_pixmap_fbo       *fbo = glamor_pixmap_fbo_at(pixmap_priv, box_index);
+ 
++        fbo = lorieGlamorFboForReadback(fbo);
+         glBindFramebuffer(GL_FRAMEBUFFER, fbo->fb);
+         glPixelStorei(GL_PACK_ALIGNMENT, 4);
+ 
+@@ -293,7 +294,9 @@
+         BoxPtr              box = glamor_pixmap_box_at(pixmap_priv, box_index);
+         glamor_pixmap_fbo  *fbo = glamor_pixmap_fbo_at(pixmap_priv, box_index);
+ 
+-        glamor_bind_texture(glamor_priv, GL_TEXTURE0, fbo, TRUE);
++        glamor_pixmap_fbo  *wfbo = lorieGlamorFboForWrite(fbo);
++
++        glamor_bind_texture(glamor_priv, GL_TEXTURE0, wfbo, TRUE);
+ 
+         s = src;
+         for (n = 0; n < numPoints; n++) {
++++ ./glamor/glamor_transfer.c
+@@ -52,7 +52,9 @@
+         BoxPtr                  boxes = in_boxes;
+         int                     nbox = in_nbox;
+ 
+-        glamor_bind_texture(glamor_priv, GL_TEXTURE0, fbo, TRUE);
++        glamor_pixmap_fbo       *wfbo = lorieGlamorFboForWrite(fbo);
++
++        glamor_bind_texture(glamor_priv, GL_TEXTURE0, wfbo, TRUE);
+ 
+         while (nbox--) {
+ 
+@@ -153,6 +155,7 @@
+ 
+         /* This should not be called on GLAMOR_FBO_NO_FBO-allocated pixmaps. */
+         assert(fbo->fb);
++        fbo = lorieGlamorFboForReadback(fbo);
+         glBindFramebuffer(GL_FRAMEBUFFER, fbo->fb);
+ 
+         while (nbox--) {
 +++ ./include/os.h
 @@ -557,6 +557,10 @@
  extern _X_EXPORT void

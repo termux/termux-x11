@@ -282,15 +282,15 @@ add_library(Xlorie SHARED
         "libxcvt/lib/libxcvt.c"
         "lorie/shm/shmem.c"
         "lorie/clipboard.c"
-        "lorie/InitOutput.c"
-        "lorie/InitInput.c"
-        "lorie/InputXKB.c"
+        "lorie/xserver/InitOutput.c"
+        "lorie/xserver/InitInput.c"
+        "lorie/xserver/InputXKB.c"
         "lorie/renderer.cpp"
         "lorie/buffer.c"
-        "lorie/activity.cpp"
+        "lorie/activity/activity.cpp"
         "lorie/cmdentrypoint.cpp"
         "lorie/workqueue.cpp")
-target_include_directories(Xlorie PRIVATE ${inc} "libxcvt/include")
+target_include_directories(Xlorie PRIVATE ${inc} "libxcvt/include" "lorie")
 # -nostdlib++ keeps this shared object free of any libc++ dependency; renderer.cpp, activity.cpp,
 # and cmdentrypoint.cpp are restricted to a runtime-free subset of C++ (no exceptions, no RTTI, no
 # STL) to make that possible.

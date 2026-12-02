@@ -24,6 +24,7 @@ extern "C" {
 #endif
 
 struct lorie_shared_server_state;
+struct lorie_renderer_state;
 
 void lorieConfigureNotify(int width, int height, int framerate, size_t name_size, char* name);
 void lorieEnableClipboardSync(Bool enable);
@@ -42,7 +43,7 @@ void lorieSendSharedServerState(int memfd);
 void lorieRegisterBuffer(LorieBuffer* buffer);
 void lorieUnregisterBuffer(LorieBuffer* buffer);
 bool lorieConnectionAlive(int fd);
-bool lorieStartRenderer(struct lorie_shared_server_state* state);
+bool lorieStartRenderer(struct lorie_shared_server_state* shared, struct lorie_renderer_state** state);
 void lorieWakeRenderer(void);
 void lorieSyncRootForGpu(uint64_t id);
 void lorieSendShownChanged(void);
@@ -141,12 +142,12 @@ typedef union {
     } sync;
 } lorieEvent;
 
-struct lorie_shared_server_state {
+struct lorie_renderer_state {
     /*
      * Reading/drawing root window in renderer the same time X server writes it can cause
      * tearing, texture garbling and other visual artifacts so we should block X server while we are drawing.
      */
-    pthread_mutex_t lock; // initialized at X server side.
+    pthread_mutex_t lock;
 
     /* ID of root window texture to be drawn. */
     uint64_t rootWindowTextureID;
@@ -185,11 +186,17 @@ struct lorie_shared_server_state {
     struct {
         // We should not allow updating cursor content the same time renderer draws it.
         // locking the mutex protecting the root window can cause waiting for the frame to be drawn which is unacceptable
-        pthread_mutex_t lock; // initialized at X server side.
-        uint32_t x, y, xhot, yhot, width, height;
+        pthread_mutex_t lock;
         uint32_t bits[512*512]; // 1 megabyte should be enough for any cursor up to 512x512
         // Signals to renderer to update cursor's texture or its coordinates
         volatile uint8_t updated, moved, visible;
+    } cursor;
+};
+
+/* Shared with the activity, so it must have the same layout in 32- and 64-bit processes */
+struct lorie_shared_server_state {
+    struct {
+        uint32_t x, y, xhot, yhot, width, height;
     } cursor;
 
     /* Written by the activity, the renderer applies it on EVENT_VIEW_CHANGED */
@@ -252,7 +259,7 @@ private:
     jobject writer = nullptr;
 };
 
-struct Renderer {
+struct Renderer : lorie_renderer_state {
     EGLDisplay egl_display = EGL_NO_DISPLAY;
     EGLContext ctx = EGL_NO_CONTEXT;
     EGLSurface defaultSfc = EGL_NO_SURFACE, sfc = EGL_NO_SURFACE;
@@ -299,10 +306,8 @@ struct Renderer {
     pthread_cond_t stateCond{};
     pthread_cond_t stateChangeFinishCond{};
     pthread_spinlock_t bufferLock{};
-    struct lorie_shared_server_state* state = nullptr;
-    struct {
-        GLuint id;
-    } cursor{};
+    struct lorie_shared_server_state* shared = nullptr;
+    GLuint cursorTexture = 0;
 
     GLuint g_texture_program = 0, gv_pos = 0, gv_coords = 0;
     GLuint g_texture_program_bgra = 0, gv_pos_bgra = 0, gv_coords_bgra = 0;
@@ -322,7 +327,7 @@ struct Renderer {
     uint64_t lastRequestedBufferId = 0;
     uint64_t uploadedBufferId = UINT64_MAX;
 
-    bool init(JavaVM* vm, struct lorie_shared_server_state* serverState);
+    bool init(JavaVM* vm, struct lorie_shared_server_state* sharedState);
     bool initGl();
     void* initThread();
     bool needsLegacyDrawing();

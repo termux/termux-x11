@@ -286,6 +286,7 @@ struct Renderer {
     volatile bool followCursorPan = true;
     float panSourceLeft = 0.f, panSourceTop = 0.f;
     float drawnSourceWidth = 0.f, drawnSourceHeight = 0.f, drawnScaleX = 0.f, drawnScaleY = 0.f;
+    int drawnSurfaceW = 0, drawnSurfaceH = 0;
     float hiddenPanSourceTop = -1.f; // the vertical pan of the other keyboard state, negative until there was one
     bool bottomWasHidden = false;
     JNIEnv* rendererEnv = nullptr;

@@ -1052,6 +1052,12 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     fence = eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
     waitForFence(egl_display, fence, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR);
 
+    if (surfaceW != drawnSurfaceW || surfaceH != drawnSurfaceH
+            || surfaceW != ANativeWindow_getWidth(win) || surfaceH != ANativeWindow_getHeight(win))
+        state->drawRequested = TRUE;
+    drawnSurfaceW = surfaceW;
+    drawnSurfaceH = surfaceH;
+
     updateCursor();
     state->renderedFrames++;
 }

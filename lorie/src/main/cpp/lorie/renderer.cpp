@@ -144,15 +144,15 @@ void Renderer::reportViewport(int dstX, int dstY, int dstW, int dstH, float left
         reportedSourceWidth == width && reportedSourceHeight == height)
         return;
 
-    state->shown.x = reportedViewportX = dstX;
-    state->shown.y = reportedViewportY = dstY;
-    state->shown.width = reportedViewportW = dstW;
-    state->shown.height = reportedViewportH = dstH;
-    state->shown.sourceLeft = reportedSourceLeft = left;
-    state->shown.sourceTop = reportedSourceTop = top;
-    state->shown.sourceWidth = reportedSourceWidth = width;
-    state->shown.sourceHeight = reportedSourceHeight = height;
-    if (!__atomic_exchange_n(&state->shown.reported, 1, __ATOMIC_ACQ_REL))
+    shared->shown.x = reportedViewportX = dstX;
+    shared->shown.y = reportedViewportY = dstY;
+    shared->shown.width = reportedViewportW = dstW;
+    shared->shown.height = reportedViewportH = dstH;
+    shared->shown.sourceLeft = reportedSourceLeft = left;
+    shared->shown.sourceTop = reportedSourceTop = top;
+    shared->shown.sourceWidth = reportedSourceWidth = width;
+    shared->shown.sourceHeight = reportedSourceHeight = height;
+    if (!__atomic_exchange_n(&shared->shown.reported, 1, __ATOMIC_ACQ_REL))
         lorieSendShownChanged();
 }
 
@@ -286,7 +286,7 @@ bool Renderer::initGl() {
     gv_coords_bgra = (GLuint) glGetAttribLocation(g_texture_program_bgra, "texCoords");
 
     glActiveTexture(GL_TEXTURE0);
-    glGenTextures(1, &cursor.id);
+    glGenTextures(1, &cursorTexture);
     glGenFramebuffers(1, &cursorFbo);
     ImageWriter::load(rendererEnv);
     return true;
@@ -382,9 +382,16 @@ static void showCursorBuffer(ASurfaceControl* control, AHardwareBuffer* buffer) 
     ASurfaceTransaction_delete(transaction);
 }
 
-bool Renderer::init(JavaVM* vm, struct lorie_shared_server_state* serverState) {
+bool Renderer::init(JavaVM* vm, struct lorie_shared_server_state* sharedState) {
+    pthread_mutexattr_t recursive;
     jvm = vm;
-    state = serverState;
+    shared = sharedState;
+
+    pthread_mutexattr_init(&recursive);
+    pthread_mutexattr_settype(&recursive, PTHREAD_MUTEX_RECURSIVE);
+    pthread_mutex_init(&lock, &recursive);
+    pthread_mutex_init(&cursor.lock, &recursive);
+    cursor.visible = TRUE;
 
     pthread_mutex_init(&stateLock, nullptr);
     pthread_cond_init(&stateCond, nullptr);
@@ -572,7 +579,7 @@ void Renderer::releaseWinAndSurface(ANativeWindow** anw, jobject* jsfc, EGLSurfa
 }
 
 void Renderer::applyView() {
-    struct lorie_shared_server_state::lorie_view v = state->view;
+    struct lorie_shared_server_state::lorie_view v = shared->view;
     pthread_mutex_lock(&stateLock);
     viewportX = v.x;
     viewportY = v.y;
@@ -591,7 +598,7 @@ void Renderer::applyView() {
     viewportChanged = true;
     reportedViewportX = reportedViewportY = reportedViewportW = reportedViewportH = -1;
     reportedSourceLeft = reportedSourceTop = reportedSourceWidth = reportedSourceHeight = -1.f;
-    state->drawRequested = true;
+    drawRequested = true;
     pthread_cond_signal(&stateCond);
     pthread_mutex_unlock(&stateLock);
 }
@@ -617,7 +624,7 @@ void Renderer::refreshContext() {
     if (!win) {
         win = defaultWin;
         eglMakeCurrent(egl_display, defaultSfc, defaultSfc, ctx);
-        state->surfaceAvailable = false;
+        surfaceAvailable = false;
         return;
     }
 
@@ -626,14 +633,14 @@ void Renderer::refreshContext() {
         return vprintEglError("eglCreateWindowSurface failed", __LINE__);
 
     if (eglMakeCurrent(egl_display, sfc, sfc, ctx) != EGL_TRUE) {
-        state->surfaceAvailable = false;
+        surfaceAvailable = false;
         return vprintEglError("eglMakeCurrent failed", __LINE__);
     }
 
     eglSwapInterval(egl_display, 0);
 
     // We should redraw image at least once right after surface change
-    state->surfaceAvailable = state->drawRequested = win != defaultWin;
+    surfaceAvailable = drawRequested = win != defaultWin;
 
     glViewport(0, 0, ANativeWindow_getWidth(win), ANativeWindow_getHeight(win));
     log("Xlorie: new surface applied: %p\n", sfc);
@@ -737,7 +744,7 @@ void Renderer::refreshCursorOutput() {
 
     cursorSurfaceChanged = false;
     drawnCursorW = drawnCursorH = -1;
-    state->cursor.updated = true;
+    cursor.updated = true;
 }
 
 // API 24 and 25 have no AHardwareBuffer, there the ANativeWindowBuffer part of the GraphicBuffer follows its RefBase part.
@@ -809,7 +816,7 @@ bool Renderer::drawCursorImage(int w, int h) {
         glClear(GL_COLOR_BUFFER_BIT);
         if (w && h) {
             glViewport(0, 0, w, h);
-            drawRegion(cursor.id, -1.f, 1.f, 1.f, -1.f, 0.f, 0.f, 1.f, 1.f, false);
+            drawRegion(cursorTexture, -1.f, 1.f, 1.f, -1.f, 0.f, 0.f, 1.f, 1.f, false);
         }
         // ImageWriter takes no fence before API 33.
         waitForFence(egl_display, eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr), EGL_SYNC_FLUSH_COMMANDS_BIT_KHR);
@@ -829,24 +836,24 @@ bool Renderer::drawCursorImage(int w, int h) {
 }
 
 void Renderer::updateCursor() {
-    state->cursor.moved = FALSE;
+    cursor.moved = FALSE;
     if (!cursorWriter && !cursorControl) {
-        state->cursor.updated = FALSE;
+        cursor.updated = FALSE;
         return;
     }
 
-    bool visible = state->cursor.visible && state->cursor.width && state->cursor.height;
-    int w = visible ? (int) lroundf((float) state->cursor.width * drawnScaleX) : 0;
-    int h = visible ? (int) lroundf((float) state->cursor.height * drawnScaleY) : 0;
-    if (!state->cursor.updated && w == drawnCursorW && h == drawnCursorH)
+    bool visible = cursor.visible && shared->cursor.width && shared->cursor.height;
+    int w = visible ? (int) lroundf((float) shared->cursor.width * drawnScaleX) : 0;
+    int h = visible ? (int) lroundf((float) shared->cursor.height * drawnScaleY) : 0;
+    if (!cursor.updated && w == drawnCursorW && h == drawnCursorH)
         return;
 
-    if (state->cursor.updated) {
-        pthread_mutex_lock(&state->cursor.lock);
-        state->cursor.updated = false;
-        bindTexture(cursor.id);
-        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) state->cursor.width, (GLsizei) state->cursor.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, state->cursor.bits);
-        pthread_mutex_unlock(&state->cursor.lock);
+    if (cursor.updated) {
+        pthread_mutex_lock(&cursor.lock);
+        cursor.updated = false;
+        bindTexture(cursorTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) shared->cursor.width, (GLsizei) shared->cursor.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, cursor.bits);
+        pthread_mutex_unlock(&cursor.lock);
     }
 
     if (!drawCursorImage(w, h)) {
@@ -858,7 +865,7 @@ void Renderer::updateCursor() {
     drawnCursorH = h;
 }
 
-static void lockServerState(struct lorie_shared_server_state *state) {
+static void lockServerState(struct lorie_renderer_state *state) {
     state->rendererWaiting = TRUE;
     pthread_mutex_lock(&state->lock);
     __atomic_store_n(&state->rendererWaiting, 0, __ATOMIC_RELEASE);
@@ -902,7 +909,7 @@ bool Renderer::cursorNeedsRedraw() const {
     if (drawnSourceWidth <= 0.f || drawnSourceHeight <= 0.f)
         return true;
 
-    computePan((float) state->cursor.x, (float) state->cursor.y, drawnSourceWidth, drawnSourceHeight, &left, &top);
+    computePan((float) shared->cursor.x, (float) shared->cursor.y, drawnSourceWidth, drawnSourceHeight, &left, &top);
     return left != panSourceLeft || top != panSourceTop;
 }
 
@@ -913,15 +920,15 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
 
     // The buffer will not be released until this function ends, but main thread can modify buffer list
     pthread_spin_lock(&bufferLock);
-    LorieBuffer *buffer = LorieBufferList_findById(&buffers, state->rootWindowTextureID);
+    LorieBuffer *buffer = LorieBufferList_findById(&buffers, rootWindowTextureID);
     // Probably X server requested us to draw removed buffer and immediately requested to remove it. Let's display it one last time.
     if (!buffer)
-        buffer = LorieBufferList_findById(&removedBuffers, state->rootWindowTextureID);
+        buffer = LorieBufferList_findById(&removedBuffers, rootWindowTextureID);
     if (!buffer)
         *waitingForBuffers = true;
     pthread_spin_unlock(&bufferLock);
     if (!buffer) {
-        log("Buffer %llu not found", state->rootWindowTextureID);
+        log("Buffer %llu not found", rootWindowTextureID);
         return;
     }
 
@@ -932,11 +939,11 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     if (!expectedW || !expectedH || desc->height != expectedH ||
         (desc->width != alignedExpectedW && desc->width != expectedW)) {
         log("Buffer %llu is not of expected size, expecting %dx%d or %dx%d, got %dx%d",
-            state->rootWindowTextureID, alignedExpectedW, expectedH, expectedW, expectedH,
+            rootWindowTextureID, alignedExpectedW, expectedH, expectedW, expectedH,
             desc->width, desc->height);
         // Otherwise rendererShouldWait sees drawRequested or a pending cursor update and busy-spins
         // retrying this same mismatch instead of waiting for the buffer of the requested size.
-        state->drawRequested = FALSE;
+        drawRequested = FALSE;
         *waitingForBuffers = true;
         return;
     }
@@ -997,7 +1004,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     }
 
     // snapshot, cursor.x/y is updated lock-free
-    computePan((float) state->cursor.x, (float) state->cursor.y, sourceWidth, sourceHeight, &panSourceLeft, &panSourceTop);
+    computePan((float) shared->cursor.x, (float) shared->cursor.y, sourceWidth, sourceHeight, &panSourceLeft, &panSourceTop);
     drawnSourceWidth = sourceWidth;
     drawnSourceHeight = sourceHeight;
     drawnScaleX = (float) renderViewportW / logicalSourceWidth;
@@ -1014,10 +1021,10 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
                    sourceLeft, sourceTop, logicalSourceWidth, logicalSourceHeight);
 
     // We should signal X server to not use root window while we actively copy it
-    lockServerState(state);
-    if (state->drawRequested)
+    lockServerState(this);
+    if (drawRequested)
         lorieSyncRootForGpu(desc->id);
-    state->drawRequested = FALSE;
+    drawRequested = FALSE;
 
     LorieBuffer_bindTexture(buffer);
     if (desc->type == LORIEBUFFER_FD) {
@@ -1037,8 +1044,8 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     // Wait until root window drawing is finished before giving control back to X server
     if (fence != EGL_NO_SYNC_KHR)
         waitForFence(egl_display, fence, 0);
-    state->waitForNextFrame = true;
-    pthread_mutex_unlock(&state->lock);
+    waitForNextFrame = true;
+    pthread_mutex_unlock(&lock);
 
     if (eglSwapBuffers(egl_display, sfc) != EGL_TRUE)
         printEglError("Failed to swap buffers", __LINE__);
@@ -1054,12 +1061,12 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
 
     if (surfaceW != drawnSurfaceW || surfaceH != drawnSurfaceH
             || surfaceW != ANativeWindow_getWidth(win) || surfaceH != ANativeWindow_getHeight(win))
-        state->drawRequested = TRUE;
+        drawRequested = TRUE;
     drawnSurfaceW = surfaceW;
     drawnSurfaceH = surfaceH;
 
     updateCursor();
-    state->renderedFrames++;
+    renderedFrames++;
 }
 
 void Renderer::uploadDamagedRows(LorieBuffer* buffer) {
@@ -1069,7 +1076,7 @@ void Renderer::uploadDamagedRows(LorieBuffer* buffer) {
 
     uploadedBufferId = desc->id;
     for (int word = 0; word * 64 < desc->height; word++) {
-        uint64_t rows = __atomic_exchange_n(&state->damagedRows[word], 0, __ATOMIC_ACQUIRE) | (all ? ~0ULL : 0);
+        uint64_t rows = __atomic_exchange_n(&damagedRows[word], 0, __ATOMIC_ACQUIRE) | (all ? ~0ULL : 0);
         for (int bit = 0, y = word * 64; bit < 64 && y < desc->height; bit++, y++) {
             bool damaged = rows & (1ULL << bit);
             if (damaged && start < 0)
@@ -1100,15 +1107,15 @@ bool Renderer::shouldWait(bool *waitingForBuffers) {
         // If there are pending changes we should process them immediately.
         return false;
 
-    if (lastRequestedBufferId != state->rootWindowTextureID)
+    if (lastRequestedBufferId != rootWindowTextureID)
         *waitingForBuffers = false;
-    lastRequestedBufferId = state->rootWindowTextureID;
+    lastRequestedBufferId = rootWindowTextureID;
 
-    if (!state->surfaceAvailable || state->waitForNextFrame || *waitingForBuffers)
+    if (!surfaceAvailable || waitForNextFrame || *waitingForBuffers)
         // Even in the case if there are pending changes, we can not draw it without rendering surface
         return true;
 
-    if (state->drawRequested || state->cursor.moved || state->cursor.updated)
+    if (drawRequested || cursor.moved || cursor.updated)
         // X server reported drawing or cursor changes, no need to wait.
         return false;
 
@@ -1142,13 +1149,13 @@ void Renderer::threadLoop() {
         pthread_cond_broadcast(&stateChangeFinishCond);
         pthread_mutex_unlock(&stateLock);
 
-        if (state->surfaceAvailable && !state->waitForNextFrame) {
-            bool cursorChanged = state->cursor.moved || state->cursor.updated;
-            if (state->drawRequested || (cursorChanged && cursorNeedsRedraw()))
+        if (surfaceAvailable && !waitForNextFrame) {
+            bool cursorChanged = cursor.moved || cursor.updated;
+            if (drawRequested || (cursorChanged && cursorNeedsRedraw()))
                 redrawLocked(&waitingForBuffers);
             else if (cursorChanged) {
                 updateCursor();
-                state->waitForNextFrame = true;
+                waitForNextFrame = true;
             }
         }
 

@@ -34,7 +34,7 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
     public static final String EXTRA_DOCUMENT_TAG = "document_tag";
     static final Handler handler;
     public static Context ctx;
-    private final Intent intent = createIntent();
+    private final Intent intent = createIntent(this);
     private boolean broadcastPending;
 
     /**
@@ -43,6 +43,9 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
      * @param args The command-line arguments
      */
     public static void main(String[] args) {
+        if (args.length > 0 && "--client-info".equals(args[0]))
+            System.exit(printClientInfo(args) ? 0 : 1);
+
         initEntryPoint();
         android.util.Log.i("CmdEntryPoint", "commit " + BuildConfig.COMMIT);
         handler.post(() -> new CmdEntryPoint(args));
@@ -61,11 +64,11 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
     }
 
     @SuppressLint({"WrongConstant", "PrivateApi"})
-    private Intent createIntent() {
+    private static Intent createIntent(IBinder binder) {
         // We should not care about multiple instances, it should be called only by `Termux:X11` app
         // which is single instance...
         Bundle bundle = new Bundle();
-        bundle.putBinder(null, this);
+        bundle.putBinder(null, binder);
 
         Intent intent = new Intent(ACTION_START);
         intent.putExtra(null, bundle);
@@ -99,42 +102,55 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
                 Log.i("Broadcast", "Context is null, falling back to manual broadcasting");
             else
                 Log.e("Broadcast", "Falling back to manual broadcasting, failed to broadcast intent through Context:", e);
+            sendBroadcastManually(intent);
+        }
+    }
 
-            String packageName;
+    private static void sendBroadcastManually(Intent intent) {
+        String packageName;
+        try {
+            packageName = android.app.ActivityThread.getPackageManager().getPackagesForUid(getuid())[0];
+        } catch (RemoteException ex) {
+            throw new RuntimeException(ex);
+        }
+        IActivityManager am;
+        try {
+            //noinspection JavaReflectionMemberAccess
+            am = (IActivityManager) android.app.ActivityManager.class
+                    .getMethod("getService")
+                    .invoke(null);
+        } catch (Exception e2) {
             try {
-                packageName = android.app.ActivityThread.getPackageManager().getPackagesForUid(getuid())[0];
-            } catch (RemoteException ex) {
-                throw new RuntimeException(ex);
-            }
-            IActivityManager am;
-            try {
-                //noinspection JavaReflectionMemberAccess
-                am = (IActivityManager) android.app.ActivityManager.class
-                        .getMethod("getService")
+                am = (IActivityManager) Class.forName("android.app.ActivityManagerNative")
+                        .getMethod("getDefault")
                         .invoke(null);
-            } catch (Exception e2) {
-                try {
-                    am = (IActivityManager) Class.forName("android.app.ActivityManagerNative")
-                            .getMethod("getDefault")
-                            .invoke(null);
-                } catch (Exception e3) {
-                    throw new RuntimeException(e3);
-                }
+            } catch (Exception e3) {
+                throw new RuntimeException(e3);
             }
+        }
 
-            assert am != null;
-            IIntentSender sender = am.getIntentSender(1, packageName, null, null, 0, new Intent[] { intent },
-                    null, PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_ONE_SHOT, null, 0);
-            try {
-                //noinspection JavaReflectionMemberAccess
-                IIntentSender.class
-                        .getMethod("send", int.class, Intent.class, String.class, IBinder.class, IIntentReceiver.class, String.class, Bundle.class)
-                        .invoke(sender, 0, intent, null, null, new IIntentReceiver.Stub() {
-                            @Override public void performReceive(Intent i, int r, String d, Bundle e, boolean o, boolean s, int a) {}
-                        }, null, null);
-            } catch (Exception ex) {
-                throw new RuntimeException(ex);
+        assert am != null;
+        IIntentSender sender = am.getIntentSender(1, packageName, null, null, 0, new Intent[] { intent },
+                null, PendingIntent.FLAG_CANCEL_CURRENT | PendingIntent.FLAG_ONE_SHOT, null, 0);
+        IIntentReceiver receiver = new IIntentReceiver.Stub() {
+            @Override public void performReceive(Intent i, int r, String d, Bundle e, boolean o, boolean s, int a) {}
+        };
+        // The signature differs between Android versions (7.x has no whitelist token), so arguments go by parameter type.
+        try {
+            for (java.lang.reflect.Method send : IIntentSender.class.getMethods()) {
+                if (!"send".equals(send.getName()))
+                    continue;
+                Class<?>[] types = send.getParameterTypes();
+                Object[] args = new Object[types.length];
+                for (int i = 0; i < types.length; i++)
+                    args[i] = types[i].isPrimitive() ? java.lang.reflect.Array.get(java.lang.reflect.Array.newInstance(types[i], 1), 0)
+                            : types[i] == Intent.class ? intent : types[i] == IIntentReceiver.class ? receiver : null;
+                send.invoke(sender, args);
+                return;
             }
+            throw new NoSuchMethodException("IIntentSender.send");
+        } catch (Exception ex) {
+            throw new RuntimeException(ex);
         }
     }
 
@@ -193,6 +209,83 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
             Log.e("CmdEntryPoint", "Something went wrong when preparing MainLooper", e);
         }
         handler = new Handler();
+    }
+
+    // Path of the APK this class was loaded from; its native libraries are reachable as "<apk>!/lib/<abi>/<library>".
+    private static String apkPath() {
+        ClassLoader loader = CmdEntryPoint.class.getClassLoader();
+        URL res = loader != null ? loader.getResource("AndroidManifest.xml") : null;
+        String path = res != null ? res.getFile().replace("file:", "") : null;
+        return path != null && path.contains("!/") ? path.substring(0, path.indexOf("!/")) : null;
+    }
+
+    // Records one way of sending the intent; a way that throws is dropped whole so no half of it gets replayed.
+    private static BroadcastRecorder.Session record(Intent intent, IBinder self, String tag, boolean manually) throws Exception {
+        BroadcastRecorder.Session session = new BroadcastRecorder.Session(self, tag);
+        BroadcastRecorder.install(session);
+        try {
+            if (manually)
+                sendBroadcastManually(intent);
+            else if (ctx != null)
+                ctx.sendBroadcast(intent);
+        } catch (Exception e) {
+            Log.w("CmdEntryPoint", "Not recording the " + (manually ? "manual" : "Context") + " broadcast", e);
+            session.out.setLength(0);
+        }
+        return session;
+    }
+
+    // Records sending the intent through Context and, after a "|" line, manually; null if it could not be recorded cleanly.
+    private static String recordBroadcast(Intent intent, Binder self, String placeholder) throws Exception {
+        BroadcastRecorder.Session direct = record(intent, self, placeholder, false), manual = record(intent, self, placeholder, true);
+
+        String error = direct.error != null ? direct.error : manual.error;
+        String recording = direct.out + "|\n" + manual.out;
+        if (error == null && direct.out.length() + manual.out.length() == 0)
+            error = "nothing was sent";
+        if (error == null && placeholder != null && !recording.contains(" <TAG> "))
+            error = "the placeholder was not found";
+        if (error != null)
+            System.err.println("Failed to record the " + intent.getAction() + " broadcast: " + error);
+        return error == null ? recording : null;
+    }
+
+    private static String recordStart(String tag) throws Exception {
+        Binder self = new Binder();
+        Intent intent = createIntent(self);
+        if (tag != null)
+            intent.putExtra(EXTRA_DOCUMENT_TAG, tag);
+        return recordBroadcast(intent, self, tag);
+    }
+
+    private static String recordPreference() throws Exception {
+        String placeholder = "termux-x11-preference-request-placeholder";
+        Binder self = new Binder();
+        Intent intent = LoriePreferences.Receiver.createIntent(self);
+        intent.putExtra(LoriePreferences.Receiver.EXTRA_REQUEST, placeholder);
+        return recordBroadcast(intent, self, placeholder);
+    }
+
+    // Prints the APK path and, separated by "-" lines, the recorded ACTION_START broadcast, the one with a tag
+    // placeholder and the CHANGE_PREFERENCE one with a request placeholder.
+    private static boolean printClientInfo(String[] args) {
+        if (args.length > 1)
+            return false;
+        String path = apkPath();
+
+        String untagged = null, tagged = null, preference = null;
+        try {
+            ctx = createContext();
+            untagged = recordStart(null);
+            tagged = recordStart("termux-x11-document-tag-placeholder");
+            preference = recordPreference();
+        } catch (Exception e) {
+            Log.e("CmdEntryPoint", "Failed to record the broadcast", e);
+        }
+        if (path == null || untagged == null || tagged == null || preference == null)
+            return false;
+        System.out.print(path + "\n" + untagged + "-\n" + tagged + "-\n" + preference);
+        return true;
     }
 
     private static void initEntryPoint() {

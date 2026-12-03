@@ -73,6 +73,7 @@ import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import java.util.Scanner;
 import java.util.Set;
@@ -563,6 +564,11 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
     }
 
     public static class Receiver extends BroadcastReceiver {
+        static final String ACTION_CHANGE_PREFERENCE = "com.termux.x11.CHANGE_PREFERENCE";
+        // termux-x11-preference arguments, a "--" line and its input, as one string the native loader substitutes.
+        static final String EXTRA_REQUEST = "com.termux.x11.PREFERENCE_REQUEST";
+        private static final String USAGE = "termux-x11-preference [list] {key:value} [{key2:value2}]...";
+
         public Receiver() {
             super();
         }
@@ -579,6 +585,17 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
             Bundle bundle = intent != null ? intent.getBundleExtra(null) : null;
             IBinder ibinder = bundle != null ? bundle.getBinder(null) : null;
             IRemoteCmdImterface remote = ibinder != null ? IRemoteCmdImterface.Stub.asInterface(ibinder) : null;
+
+            String request = intent != null ? intent.getStringExtra(EXTRA_REQUEST) : null;
+            if (request != null) {
+                intent.removeExtra(EXTRA_REQUEST);
+                List<String> lines = Arrays.asList(request.split("\n"));
+                int separator = lines.indexOf("--");
+                if (separator == -1 || !putRequest(intent, lines.subList(0, separator), lines.subList(separator + 1, lines.size()))) {
+                    sendResponse(remote, 1, 1, USAGE);
+                    return;
+                }
+            }
 
             try {
                 if (intent != null && intent.getExtras() != null) {
@@ -730,54 +747,69 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
         };
 
         private static void help() {
-            System.err.print("termux-x11-preference [list] {key:value} [{key2:value2}]...");
+            System.err.print(USAGE);
             System.exit(0);
         }
 
-        @Keep
+        // The broadcast termux-x11-preference sends, the binder gets the answer through IRemoteCmdImterface.
         @SuppressLint("WrongConstant")
-        public static void main(String[] args) {
-            android.util.Log.i("LoriePreferences$Receiver", "commit " + BuildConfig.COMMIT);
-            //noinspection resource
-            ParcelFileDescriptor in = ParcelFileDescriptor.adoptFd(0);
-            Intent i = new Intent("com.termux.x11.CHANGE_PREFERENCE");
+        static Intent createIntent(IBinder binder) {
+            Intent i = new Intent(ACTION_CHANGE_PREFERENCE);
             Bundle bundle = new Bundle();
-            boolean inputIsFile = !android.system.Os.isatty(in.getFileDescriptor());
-
-            in.detachFd();
-            bundle.putBinder(null, iface);
+            bundle.putBinder(null, binder);
             i.setPackage(BuildConfig.APPLICATION_ID);
             i.putExtra(null, bundle);
             if (getuid() == 0 || getuid() == 2000)
                 i.setFlags(0x00400000 /* FLAG_RECEIVER_FROM_SHELL */);
+            return i;
+        }
 
-            if (inputIsFile && System.in != null) {
-                Scanner scanner = new Scanner(System.in);
-                String line;
-                String[] v;
-                while (scanner.hasNextLine()) {
-                    line = scanner.nextLine();
-                    if (!line.contains("="))
-                        help();
+        // Puts the termux-x11-preference input ("key"="value" lines) and arguments (list, key:value) into the intent; false if malformed.
+        private static boolean putRequest(Intent i, List<String> args, List<String> input) {
+            for (String line : input) {
+                if (line.isEmpty())
+                    continue;
+                if (!line.contains("="))
+                    return false;
 
-                    v = line.split("=");
-                    if (v[0].startsWith("\"") && v[0].endsWith("\""))
-                        v[0] = v[0].substring(1, v[0].length() - 1);
-                    if (v[1].startsWith("\"") && v[1].endsWith("\""))
-                        v[1] = v[1].substring(1, v[1].length() - 1);
-                    i.putExtra(v[0], v[1]);
-                }
+                String[] v = line.split("=", 2);
+                if (v[0].startsWith("\"") && v[0].endsWith("\""))
+                    v[0] = v[0].substring(1, v[0].length() - 1);
+                if (v[1].startsWith("\"") && v[1].endsWith("\""))
+                    v[1] = v[1].substring(1, v[1].length() - 1);
+                i.putExtra(v[0], v[1]);
             }
 
-            for (String a: args) {
+            for (String a : args) {
                 if ("list".equals(a)) {
                     i.putExtra("list", "");
                 } else if (a != null && a.contains(":")) {
-                    String[] v = a.split(":");
+                    String[] v = a.split(":", 2);
                     i.putExtra(v[0], v[1]);
                 } else
-                    help();
+                    return false;
             }
+            return true;
+        }
+
+        @Keep
+        public static void main(String[] args) {
+            android.util.Log.i("LoriePreferences$Receiver", "commit " + BuildConfig.COMMIT);
+            //noinspection resource
+            ParcelFileDescriptor in = ParcelFileDescriptor.adoptFd(0);
+            boolean inputIsFile = !android.system.Os.isatty(in.getFileDescriptor());
+            in.detachFd();
+
+            List<String> input = new ArrayList<>();
+            if (inputIsFile && System.in != null) {
+                Scanner scanner = new Scanner(System.in);
+                while (scanner.hasNextLine())
+                    input.add(scanner.nextLine());
+            }
+
+            Intent i = createIntent(iface);
+            if (!putRequest(i, Arrays.asList(args), input))
+                help();
 
             CmdEntryPoint.handler.post(() -> CmdEntryPoint.sendBroadcast(i));
             CmdEntryPoint.handler.postDelayed(() -> {

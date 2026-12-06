@@ -1,5 +1,5 @@
-// Builds the .deb and .pkg.tar.xz companion packages, which put termux-x11, termux-x11-preference
-// and the loader apk into a termux installation.
+// Builds the .deb and .pkg.tar.xz companion packages with the loaders of all architectures; the
+// post-install script makes the one of the device termux-x11 and termux-x11-preference.
 
 buildscript {
     repositories { mavenCentral() }
@@ -15,7 +15,6 @@ import org.apache.commons.compress.archivers.tar.TarArchiveEntry
 import org.apache.commons.compress.archivers.tar.TarArchiveOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
-import org.apache.tools.ant.filters.ReplaceTokens
 
 import java.security.MessageDigest
 
@@ -30,22 +29,10 @@ def outputDir = layout.buildDirectory.dir('outputs/companion').get().asFile
 def debFile = new File(outputDir, "$pkgName-$pkgVersion-all.deb")
 def pacmanFile = new File(outputDir, "$pkgName-$pkgVersion-any.pkg.tar.xz")
 
-tasks.register('generateWrapperScripts', Copy) {
-    from 'scripts'
-    include '*.in'
-    rename { it - '.in' }
-    into layout.buildDirectory.dir('generated/scripts')
-    filter(ReplaceTokens, tokens: [APPLICATION_ID: targetApplicationId, EMBEDDED_APPLICATION_ID: embeddedApplicationId])
-    filePermissions { unix(0755) }
-}
-
 tasks.register('buildCompanionPackage') {
-    dependsOn tasks.named('assembleRelease'), tasks.named('generateWrapperScripts')
+    dependsOn tasks.named('assembleRelease')
 
-    def loaderApk = layout.buildDirectory.file('outputs/apk/release/shell-loader.apk')
-    def scriptsDir = layout.buildDirectory.dir('generated/scripts')
-    inputs.file(loaderApk)
-    inputs.dir(scriptsDir)
+    inputs.dir(loaderDir)
     outputs.files(debFile, pacmanFile)
 
     doLast {
@@ -54,27 +41,20 @@ tasks.register('buildCompanionPackage') {
         int time = (System.currentTimeMillis() / 1000L) as int
         def prefix = "data/data/$embeddedApplicationId/files/usr".toString()
 
-        def scripts = ['termux-x11', 'termux-x11-preference'].collectEntries {
-            ["$prefix/bin/$it".toString(), file("${scriptsDir.get()}/$it").bytes]
+        // The commands are placeholders owned by the package until the post-install script replaces them.
+        def placeholder = "#!/$prefix/bin/sh\necho 'The post-install script of $pkgName did not run, reinstall it.' >&2\nexit 1\n".bytes
+        def content = ['termux-x11', 'termux-x11-preference'].collectEntries {
+            ["$prefix/bin/$it".toString(), placeholder]
+        } + loaderDir.listFiles().collectEntries { abi ->
+            ["$prefix/libexec/termux-x11/${abi.name}/loader".toString(), new File(abi, 'loader').bytes]
         }
-        // app_process only reads classes.dex from the classpath, the rest of the apk is dead weight.
-        def loaderDexZip = new ByteArrayOutputStream()
-        new java.util.zip.ZipFile(loaderApk.get().asFile).withCloseable { apk ->
-            new java.util.zip.ZipOutputStream(loaderDexZip).withCloseable { zip ->
-                zip.setLevel(9)
-                zip.putNextEntry(new java.util.zip.ZipEntry('classes.dex').tap { setTimeLocal(java.time.LocalDateTime.of(1980, 1, 1, 0, 0)) })
-                apk.getInputStream(apk.getEntry('classes.dex')).transferTo(zip)
-                zip.closeEntry()
-            }
-        }
-        def content = scripts + [("$prefix/libexec/termux-x11/loader.apk".toString()): loaderDexZip.toByteArray()]
         // Every file plus the directories leading to it; sorting the whole set puts each directory
         // right before its contents, which is the order both archives expect.
         def paths = content.keySet().collectMany { path ->
             def parts = path.split('/')
             (1..parts.size()).collect { parts[0..<it].join('/') }
         }.unique().sort()
-        def modeOf = { String path -> content[path] == null ? dirMode : (path in scripts.keySet() ? execMode : fileMode) }
+        def modeOf = { String path -> content[path] == null ? dirMode : execMode }
 
         def addEntry = { tar, String name, byte[] data, int mode ->
             tar.putArchiveEntry(new TarArchiveEntry(data == null ? "$name/" : name).tap {
@@ -94,13 +74,14 @@ Homepage: $pkgHomepage
 Depends: $pkgDepends
 Description: $pkgDescription
 """
-        def chmodLoader = "chmod 400 /$prefix/libexec/termux-x11/loader.apk"
+        def setupLoader = "/$prefix/bin/bash -c 'cd /$prefix && mv -f libexec/termux-x11/\$HOSTTYPE/loader bin/termux-x11" +
+                " && ln -sf termux-x11 bin/termux-x11-preference && rm -rf libexec/termux-x11'"
 
         def controlTarGz = new ByteArrayOutputStream()
         new TarArchiveOutputStream(new GzipCompressorOutputStream(controlTarGz)).withCloseable { tar ->
             addEntry(tar, '.', null, dirMode)
             addEntry(tar, './control', controlText.bytes, fileMode)
-            addEntry(tar, './postinst', "#!/$prefix/bin/sh\n$chmodLoader\n".bytes, execMode)
+            addEntry(tar, './postinst', "#!/$prefix/bin/sh\n$setupLoader\n".bytes, execMode)
             tar.finish()
         }
 
@@ -138,7 +119,7 @@ packager = $pkgMaintainer
 builddate = $time
 """.bytes,
                 '.INSTALL'  : """post_install() {
-    $chmodLoader
+    $setupLoader
 }
 post_upgrade() {
     post_install

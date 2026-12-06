@@ -6,8 +6,7 @@ apply from: 'version.gradle'
 rootProject.subprojects.each { p -> if (p != project) project.evaluationDependsOn(p.path) }
 
 // The application module that actually ships this library, found by real
-// dependency relationship rather than "has the application plugin" (e.g.
-// shell-loader also applies com.android.application, but isn't our host).
+// dependency relationship rather than "has the application plugin".
 def hostProjects = rootProject.subprojects.findAll { p ->
     p != project && p.plugins.hasPlugin('com.android.application') &&
     p.configurations.findByName('implementation')?.dependencies?.any {

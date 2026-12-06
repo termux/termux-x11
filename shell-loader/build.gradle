@@ -1,48 +1,28 @@
-//file:noinspection UnnecessaryQualifiedReference, GrDeprecatedAPIUsage
-
-// Detect android studio sync and disable generating run/debug configuration for shell-loader
-if (gradle.startParameter.taskNames.isEmpty())
-    apply plugin: 'com.android.library'
-else
-    apply plugin: 'com.android.application'
-
-android.namespace 'com.termux.x11.shell_loader'
-android.defaultConfig.minSdkVersion 24
-android.compileSdkVersion 34
-android.buildTypes.configureEach {
-    signingConfig null
-    minifyEnabled true
-    shrinkResources true
-    proguardFiles 'proguard-rules.pro'
-}
-android.buildFeatures.buildConfig true
-android.compileOptions.sourceCompatibility JavaVersion.VERSION_1_8
-android.compileOptions.targetCompatibility JavaVersion.VERSION_1_8
-dependencies.compileOnly project(':shell-loader:stub')
-
-if (!gradle.startParameter.taskNames.isEmpty())
-    androidComponents { onVariants(selector().all()) { outputs.forEach { it.outputFileName.set("shell-loader.apk") } } }
-
-configurations.matching { it.name ==~ /.*(Compile|Runtime)Classpath/ }.configureEach { exclude group: "org.jetbrains.kotlin", module: "kotlin-stdlib" }
+apply plugin: 'com.android.library'
+apply from: "$rootDir/lorie/version.gradle"
 
 def signingConfig = project(':lorie-app').android.signingConfigs.debug
 def keyStore = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
 keyStore.load(new FileInputStream(signingConfig.storeFile), signingConfig.keyPassword.toCharArray())
+def certificate = layout.buildDirectory.file('certificate.der').get().asFile
+certificate.parentFile.mkdirs()
+certificate.bytes = keyStore.getCertificate(signingConfig.keyAlias).getEncoded()
+def commit = "git rev-parse HEAD\n".execute().getText().trim() ?: (System.getenv('CURRENT_COMMIT') ?: "NO_COMMIT")
 
 ext.targetApplicationId = "com.termux.x11"
 ext.embeddedApplicationId = "com.termux"
+ext.loaderDir = layout.buildDirectory.dir('loader').get().asFile
 
-android.defaultConfig.buildConfigField "String", "APPLICATION_ID", "\"$targetApplicationId\""
-android.defaultConfig.buildConfigField "String", "EMBEDDED_APPLICATION_ID", "\"$embeddedApplicationId\""
-android.defaultConfig.buildConfigField "String", "logTag", "\"Termux:X11 loader\""
-android.defaultConfig.buildConfigField "int", "SIGNATURE", String.valueOf(Arrays.hashCode(keyStore.getCertificate(signingConfig.keyAlias).getEncoded()))
-android.defaultConfig.buildConfigField "String", "CLASS_ID", "\"com.termux.x11.CmdEntryPoint\""
-android.defaultConfig.buildConfigField "String", "packageNotInstalledErrorText",
-        """\"Termux:X11 application is not found.\\n\" +
-        \"You should choose latest release here: \\n https://github.com/termux/termux-x11/releases/tag/nightly\\n\" +
-        \"After this you should download \\"termux-x11-default-release.apk\\" and install it.\\n\""""
-android.defaultConfig.buildConfigField "String", "packageSignatureMismatchErrorText",
-        "\"Signature verification of target application $targetApplicationId failed.\\nPlease, reinstall both termux-x11 package and Termux:X11 application from the same source\""
-android.defaultConfig.buildConfigField "String", "COMMIT", "\"" + ("git rev-parse HEAD\n".execute().getText().trim() ?: (System.getenv('CURRENT_COMMIT') ?: "NO_COMMIT")) + "\""
+android {
+    namespace 'com.termux.x11.shell_loader'
+    compileSdk 34
+    ndkVersion termuxX11NdkVersion
+    defaultConfig {
+        minSdk 24
+        externalNativeBuild.cmake.arguments "-DAPPLICATION_ID=$targetApplicationId", "-DCERTIFICATE=$certificate", "-DCOMMIT=$commit", "-DOUTPUT_DIR=$loaderDir", "-DTERMUX_PREFIX=/data/data/$embeddedApplicationId/files/usr"
+    }
+    externalNativeBuild.cmake.path "src/main/c/CMakeLists.txt"
+}
+androidComponents.beforeVariants(androidComponents.selector().withBuildType('debug')) { it.enable = false }
 
 apply from: 'companion-package.gradle'

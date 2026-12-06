@@ -35,7 +35,7 @@ android {
 
     flavorDimensions "uid"
     productFlavors {
-        standalone {
+        'default' {
             dimension "uid"
         }
         sharedUid {
@@ -64,9 +64,8 @@ android {
 // Release links and instructions point at this name, it does not follow the module.
 androidComponents {
     onVariants(selector().all()) { variant ->
-        def name = variant.flavorName == 'standalone' ? variant.buildType : "${variant.flavorName}-${variant.buildType}"
         variant.outputs.each { output ->
-            output.outputFileName.set("termux-x11-universal-${name}.apk")
+            output.outputFileName.set("termux-x11-${variant.flavorName}-${variant.buildType}.apk")
         }
         if (variant.flavorName == 'sharedUid') {
             def verify = tasks.register("verify${variant.name.capitalize()}Process", VerifySharedUidProcess) {

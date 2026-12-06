@@ -14,9 +14,14 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
+import android.graphics.PixelFormat;
+import android.media.Image;
+import android.media.ImageReader;
 import android.os.Bundle;
 import android.os.Build.VERSION_CODES;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
 import android.os.RemoteException;
 import android.preference.PreferenceManager;
 import android.service.notification.StatusBarNotification;
@@ -29,6 +34,7 @@ import androidx.core.app.NotificationCompat;
 import com.termux.x11.input.TouchInputHandler;
 
 import java.lang.ref.WeakReference;
+import java.nio.ByteOrder;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -138,7 +144,7 @@ public class LorieApp extends Application {
             case ACTION_START: {
                 Bundle bundle = intent.getBundleExtra(null);
                 IBinder binder = bundle == null ? null : bundle.getBinder(null);
-                if (binder == null)
+                if (binder == null || answerProbe(ICmdEntryInterface.Stub.asInterface(binder)))
                     break;
 
                 IBinder activeService = activity != null && activity.service != null ? activity.service.asBinder() : null;
@@ -193,6 +199,31 @@ public class LorieApp extends Application {
 
         if (activity == null && !ACTION_START.equals(action) && !ACTION_PREFERENCES_CHANGED.equals(action))
             Log.w("LorieApp", "Got " + action + " but no MainActivity instance in this process");
+    }
+
+    // Gives a probing client an ImageReader surface instead of the activity and reports the first pixel it draws.
+    private static boolean answerProbe(ICmdEntryInterface client) {
+        try {
+            if (!client.isProbing())
+                return false;
+        } catch (RemoteException e) {
+            return false;
+        }
+        ImageReader reader = ImageReader.newInstance(64, 64, PixelFormat.RGBA_8888, 2);
+        reader.setOnImageAvailableListener(r -> {
+            try (Image image = r.acquireLatestImage()) {
+                if (image != null)
+                    client.probeDrawn(image.getPlanes()[0].getBuffer().order(ByteOrder.LITTLE_ENDIAN).getInt(0));
+            } catch (RemoteException | IllegalStateException ignored) {}
+            r.close();
+        }, null);
+        new Handler(Looper.getMainLooper()).postDelayed(reader::close, 10000);
+        try {
+            client.windowChanged(reader.getSurface());
+        } catch (RemoteException e) {
+            reader.close();
+        }
+        return true;
     }
 
     private void onConnectionDied(String tag, IBinder binder) {

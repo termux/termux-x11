@@ -7,4 +7,6 @@ interface ICmdEntryInterface {
     void reportFatalError(String message);
     void windowChanged(in Surface surface);
     void cursorWindowChanged(in Surface surface);
+    boolean isProbing();
+    void probeDrawn(int pixel);
 }

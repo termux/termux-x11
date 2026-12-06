@@ -199,6 +199,8 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
     public native ParcelFileDescriptor getXConnection();
     public native ParcelFileDescriptor getLogcatOutput();
     public native void reportFatalError(String message);
+    public boolean isProbing() { return false; }
+    public void probeDrawn(int pixel) {}
     @CriticalNative private static native boolean connected();
 
     static {

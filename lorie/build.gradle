@@ -19,6 +19,7 @@ if (hostProjects.size() > 1)
     throw new GradleException("Multiple application modules depend on :${project.name} (${hostProjects.collect { it.path }}); cannot determine which one is the real host")
 def hostProject = hostProjects[0]
 def hostApplicationId = hostProject.android.defaultConfig.applicationId ?: hostProject.android.namespace
+def aidlHeaders = layout.buildDirectory.dir('generated/aidl_headers').get().asFile
 
 android {
     namespace 'com.termux.x11'
@@ -33,6 +34,7 @@ android {
         buildConfigField "String", "APPLICATION_ID", "\"${hostApplicationId}\""
 
         consumerProguardFiles 'proguard-rules.pro'
+        externalNativeBuild.cmake.arguments "-DLOADER=$rootDir/shell-loader/src/main/c/loader.c", "-DAIDL_HEADERS=$aidlHeaders", "-DAPPLICATION_ID=$hostApplicationId"
     }
 
     compileOptions.sourceCompatibility JavaVersion.VERSION_1_9
@@ -123,6 +125,25 @@ afterEvaluate {
     android.sourceSets.main.res.srcDirs += 'build/generated/templateRes'
     preBuild.dependsOn generateShortcuts
 }
+
+// Transaction codes and descriptors of the AIDL interfaces for native code, taken from the generated Java.
+def generateAidlHeaders = tasks.register('generateAidlHeaders') {
+    def aidl = tasks.named('compileDebugAidl')
+    inputs.files(aidl)
+    outputs.dir(aidlHeaders)
+    doLast {
+        aidlHeaders.deleteDir()
+        aidlHeaders.mkdirs()
+        aidl.get().sourceOutputDir.get().asFile.eachFileRecurse(groovy.io.FileType.FILES) { java ->
+            def name = java.name - '.java', descriptor = java.text =~ /DESCRIPTOR = "([^"]+)"/
+            def codes = (java.text =~ /TRANSACTION_(\w+) = \(android\.os\.IBinder\.FIRST_CALL_TRANSACTION \+ (\d+)\)/)
+                    .collect { "    ${name}_${it[1]} = ${1 + (it[2] as int)}," }
+            if (descriptor)
+                new File(aidlHeaders, "${name}.h").text = "#pragma once\n#define ${name}_DESCRIPTOR \"${descriptor[0][1]}\"\nenum {\n${codes.join('\n')}\n};\n"
+        }
+    }
+}
+tasks.matching { it.name.startsWith('configureCMake') }.configureEach { dependsOn generateAidlHeaders }
 
 // The release variant reuses the native libraries built for debug (they are built with RelWithDebInfo anyway).
 android.sourceSets.release.jniLibs.srcDir layout.buildDirectory.dir('intermediates/merged_native_libs/debug/mergeDebugNativeLibs/out/lib').get().asFile

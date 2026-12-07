@@ -1,12 +1,7 @@
 apply plugin: 'com.android.library'
 apply from: "$rootDir/lorie/version.gradle"
 
-def signingConfig = project(':lorie-app').android.signingConfigs.debug
-def keyStore = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType())
-keyStore.load(new FileInputStream(signingConfig.storeFile), signingConfig.keyPassword.toCharArray())
-def certificate = layout.buildDirectory.file('certificate.der').get().asFile
-certificate.parentFile.mkdirs()
-certificate.bytes = keyStore.getCertificate(signingConfig.keyAlias).getEncoded()
+def keyStore = project(':lorie-app').android.signingConfigs.debug.storeFile
 def commit = "git rev-parse HEAD\n".execute().getText().trim() ?: (System.getenv('CURRENT_COMMIT') ?: "NO_COMMIT")
 
 ext.targetApplicationId = "com.termux.x11"
@@ -19,7 +14,7 @@ android {
     ndkVersion termuxX11NdkVersion
     defaultConfig {
         minSdk 24
-        externalNativeBuild.cmake.arguments "-DAPPLICATION_ID=$targetApplicationId", "-DCERTIFICATE=$certificate", "-DCOMMIT=$commit", "-DOUTPUT_DIR=$loaderDir", "-DTERMUX_PREFIX=/data/data/$embeddedApplicationId/files/usr"
+        externalNativeBuild.cmake.arguments "-DAPPLICATION_ID=$targetApplicationId", "-DKEYSTORE=$keyStore", "-DCOMMIT=$commit", "-DOUTPUT_DIR=$loaderDir", "-DTERMUX_PREFIX=/data/data/$embeddedApplicationId/files/usr"
     }
     externalNativeBuild.cmake.path "src/main/c/CMakeLists.txt"
 }

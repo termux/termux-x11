@@ -20,7 +20,6 @@
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
 #include <android/native_window_jni.h>
-#include <android/hardware_buffer_jni.h>
 #include <android/log.h>
 #include <media/NdkImageReader.h>
 #include <cmath>
@@ -30,6 +29,7 @@
 #include <unistd.h>
 #include "list.h"
 #include "lorie.h"
+#include "utils.h"
 
 // libEGL exports this only since API 26, weak so the library still loads below that.
 __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer);
@@ -288,79 +288,7 @@ bool Renderer::initGl() {
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1, &cursorTexture);
     glGenFramebuffers(1, &cursorFbo);
-    ImageWriter::load(rendererEnv);
     return true;
-}
-
-jclass ImageWriter::writerClass;
-jmethodID ImageWriter::newInstance, ImageWriter::closeWriter, ImageWriter::dequeueInputImage, ImageWriter::queueInputImage, ImageWriter::closeImage;
-jmethodID ImageWriter::getHardwareBuffer, ImageWriter::closeHardwareBuffer;
-jfieldID ImageWriter::nativeBufferField;
-
-void ImageWriter::load(JNIEnv* env) {
-    if (writerClass)
-        return;
-
-    writerClass = (jclass) env->NewGlobalRef(env->FindClass("android/media/ImageWriter"));
-    jclass imageClass = env->FindClass("android/media/ImageWriter$WriterSurfaceImage");
-    // The overload taking a format is hidden before API 29.
-    newInstance = android_get_device_api_level() >= 26
-            ? env->GetStaticMethodID(writerClass, "newInstance", "(Landroid/view/Surface;II)Landroid/media/ImageWriter;")
-            : env->GetStaticMethodID(writerClass, "newInstance", "(Landroid/view/Surface;I)Landroid/media/ImageWriter;");
-    if (lorieClearJniException(env)) {
-        loge("Xlorie: no access to ImageWriter.newInstance, the cursor is not shown");
-        return;
-    }
-    closeWriter = env->GetMethodID(writerClass, "close", "()V");
-    dequeueInputImage = env->GetMethodID(writerClass, "dequeueInputImage", "()Landroid/media/Image;");
-    queueInputImage = env->GetMethodID(writerClass, "queueInputImage", "(Landroid/media/Image;)V");
-    closeImage = env->GetMethodID(imageClass, "close", "()V");
-    if (android_get_device_api_level() >= 28) {
-        getHardwareBuffer = env->GetMethodID(imageClass, "getHardwareBuffer", "()Landroid/hardware/HardwareBuffer;");
-        closeHardwareBuffer = env->GetMethodID(env->FindClass("android/hardware/HardwareBuffer"), "close", "()V");
-    } else
-        nativeBufferField = env->GetFieldID(imageClass, "mNativeBuffer", "J");
-    if (lorieClearJniException(env))
-        loge("Xlorie: no access to ImageWriter images, the cursor is not shown");
-}
-
-bool ImageWriter::create(JNIEnv* env, jobject surface) {
-    if (!newInstance)
-        return false;
-
-    jobject created = android_get_device_api_level() >= 26
-            ? env->CallStaticObjectMethod(writerClass, newInstance, surface, 2, WINDOW_FORMAT_RGBA_8888)
-            : env->CallStaticObjectMethod(writerClass, newInstance, surface, 2);
-    if (created) {
-        writer = env->NewGlobalRef(created);
-        env->DeleteLocalRef(created);
-    }
-    lorieClearJniException(env);
-    return writer != nullptr;
-}
-
-void ImageWriter::close(JNIEnv* env) {
-    if (!writer)
-        return;
-
-    env->CallVoidMethod(writer, closeWriter);
-    env->DeleteGlobalRef(writer);
-    writer = nullptr;
-}
-
-void* ImageWriter::graphicBuffer(JNIEnv* env, jobject image) {
-    AHardwareBuffer* buffer = nullptr;
-    if (!getHardwareBuffer)
-        return nativeBufferField ? (void*) env->GetLongField(image, nativeBufferField) : nullptr;
-
-    jobject hardwareBuffer = env->CallObjectMethod(image, getHardwareBuffer);
-    if (!hardwareBuffer)
-        return nullptr;
-    if (__builtin_available(android 26, *))
-        buffer = AHardwareBuffer_fromHardwareBuffer(env, hardwareBuffer);
-    env->CallVoidMethod(hardwareBuffer, closeHardwareBuffer);
-    env->DeleteLocalRef(hardwareBuffer);
-    return buffer;
 }
 
 static void showCursorBuffer(ASurfaceControl* control, AHardwareBuffer* buffer) {
@@ -646,12 +574,13 @@ void Renderer::refreshContext() {
     log("Xlorie: new surface applied: %p\n", sfc);
 }
 
-void Renderer::setCursorSurface(JNIEnv* env, jobject surface) {
+void Renderer::setCursorWindow(ANativeWindow* window, jobject surface) {
     pthread_mutex_lock(&stateLock);
     while(cursorSurfaceChanged)
         pthread_cond_wait(&stateChangeFinishCond, &stateLock);
 
-    pendingCursorSurface = surface ? env->NewGlobalRef(surface) : nullptr;
+    pendingCursorWindow = window;
+    pendingCursorSurface = surface;
     cursorSurfaceChanged = true;
     pthread_cond_signal(&stateCond);
 
@@ -667,9 +596,9 @@ void Renderer::releaseCursorTargets() {
             eglDestroyImageKHR(egl_display, target.image);
         if (target.texture)
             glDeleteTextures(1, &target.texture);
-        if (cursorControl && target.graphicBuffer)
+        if (cursorControl && target.buffer)
             if (__builtin_available(android 26, *))
-                AHardwareBuffer_release((AHardwareBuffer*) target.graphicBuffer);
+                AHardwareBuffer_release((AHardwareBuffer*) target.buffer);
         target = {};
     }
     nextCursorTarget = 0;
@@ -682,7 +611,7 @@ void* Renderer::nextCursorBuffer(int w, int h) {
     w = (w + 31) / 32 * 32;
     h = (h + 31) / 32 * 32;
     AHardwareBuffer_Desc desc = {};
-    auto* buffer = (AHardwareBuffer*) cursorTargets[nextCursorTarget].graphicBuffer;
+    auto* buffer = (AHardwareBuffer*) cursorTargets[nextCursorTarget].buffer;
     if (buffer)
         AHardwareBuffer_describe(buffer, &desc);
     if (buffer && ((int) desc.width != w || (int) desc.height != h)) {
@@ -711,7 +640,7 @@ void* Renderer::nextCursorBuffer(int w, int h) {
 
 void Renderer::closeCursorOutput() {
     releaseCursorTargets();
-    cursorWriter.close(rendererEnv);
+    cursorQueue.close();
     if (cursorControl) {
         if (__builtin_available(android 29, *)) {
             ASurfaceTransaction* transaction = ASurfaceTransaction_create();
@@ -722,24 +651,22 @@ void Renderer::closeCursorOutput() {
         }
         cursorControl = nullptr;
     }
+    releaseWinAndSurface(&cursorWindow, &cursorSurface, nullptr);
 }
 
-// ImageWriter leaks its surface on Android 15 QPR1 and newer, so a child layer is used from API 29.
+// A child layer is used from API 29, it does not depend on the libgui internals the queue needs.
 void Renderer::refreshCursorOutput() {
     closeCursorOutput();
 
-    if (pendingCursorSurface) {
-        if (__builtin_available(android 29, *)) {
-            ANativeWindow* window = ANativeWindow_fromSurface(rendererEnv, pendingCursorSurface);
-            if (window) {
-                cursorControl = ASurfaceControl_createFromWindow(window, "cursor");
-                ANativeWindow_release(window);
-            }
-        }
+    cursorWindow = pendingCursorWindow;
+    cursorSurface = pendingCursorSurface;
+    pendingCursorWindow = nullptr;
+    pendingCursorSurface = nullptr;
+    if (cursorWindow) {
+        if (__builtin_available(android 29, *))
+            cursorControl = ASurfaceControl_createFromWindow(cursorWindow, "cursor");
         if (!cursorControl)
-            cursorWriter.create(rendererEnv, pendingCursorSurface);
-        rendererEnv->DeleteGlobalRef(pendingCursorSurface);
-        pendingCursorSurface = nullptr;
+            cursorQueue.create(cursorWindow);
     }
 
     cursorSurfaceChanged = false;
@@ -747,59 +674,44 @@ void Renderer::refreshCursorOutput() {
     cursor.updated = true;
 }
 
-// API 24 and 25 have no AHardwareBuffer, there the ANativeWindowBuffer part of the GraphicBuffer follows its RefBase part.
-static EGLClientBuffer graphicBufferToClientBuffer(void* graphicBuffer) {
-    if (__builtin_available(android 26, *))
-        return eglGetNativeClientBufferANDROID((AHardwareBuffer*) graphicBuffer);
-
-    const uint32_t nativeBufferMagic = (uint32_t) '_' << 24 | (uint32_t) 'b' << 16 | (uint32_t) 'f' << 8 | (uint32_t) 'r';
-    for (size_t offset = 0; offset <= 4 * sizeof(void*); offset += sizeof(void*))
-        if (*(uint32_t*) ((char*) graphicBuffer + offset) == nativeBufferMagic)
-            return (char*) graphicBuffer + offset;
-    return nullptr;
-}
-
-GLuint Renderer::cursorTargetTexture(void* graphicBuffer) {
+GLuint Renderer::cursorTargetTexture(void* buffer) {
     const EGLint imageAttributes[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
-    EGLClientBuffer clientBuffer;
+    EGLClientBuffer clientBuffer = buffer;
 
     for (auto& target : cursorTargets)
-        if (target.graphicBuffer == graphicBuffer)
+        if (target.buffer == buffer)
             return target.texture;
 
     for (auto& target : cursorTargets) {
-        if (target.graphicBuffer)
+        if (target.buffer)
             continue;
 
-        if (!(clientBuffer = graphicBufferToClientBuffer(graphicBuffer)) ||
-            (target.image = eglCreateImageKHR(egl_display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, clientBuffer, imageAttributes)) == EGL_NO_IMAGE_KHR)
+        if (cursorControl)
+            if (__builtin_available(android 26, *))
+                clientBuffer = eglGetNativeClientBufferANDROID((AHardwareBuffer*) buffer);
+        if ((target.image = eglCreateImageKHR(egl_display, EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, clientBuffer, imageAttributes)) == EGL_NO_IMAGE_KHR)
             return 0;
 
-        target.graphicBuffer = graphicBuffer;
+        target.buffer = buffer;
         glGenTextures(1, &target.texture);
         glBindTexture(GL_TEXTURE_2D, target.texture);
         glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, target.image);
         return target.texture;
     }
 
-    loge("Xlorie: the cursor ImageWriter cycles more than %zu buffers", sizeof(cursorTargets) / sizeof(cursorTargets[0]));
+    loge("Xlorie: the cursor surface cycles more than %zu buffers", sizeof(cursorTargets) / sizeof(cursorTargets[0]));
     return 0;
 }
 
 bool Renderer::drawCursorImage(int w, int h) {
-    JNIEnv* env = rendererEnv;
     GLuint texture = 0;
-    jobject image = nullptr;
-    void* buffer = nullptr;
+    void* buffer;
     if (cursorControl && !(w && h)) {
         showCursorBuffer(cursorControl, nullptr);
         return true;
     }
 
-    if (cursorControl)
-        buffer = nextCursorBuffer(w, h);
-    else if ((image = cursorWriter.dequeueImage(env)))
-        buffer = ImageWriter::graphicBuffer(env, image);
+    buffer = cursorControl ? nextCursorBuffer(w, h) : cursorQueue.dequeue();
     if (buffer)
         texture = cursorTargetTexture(buffer);
 
@@ -818,26 +730,20 @@ bool Renderer::drawCursorImage(int w, int h) {
             glViewport(0, 0, w, h);
             drawRegion(cursorTexture, -1.f, 1.f, 1.f, -1.f, 0.f, 0.f, 1.f, 1.f, false);
         }
-        // ImageWriter takes no fence before API 33.
         waitForFence(egl_display, eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr), EGL_SYNC_FLUSH_COMMANDS_BIT_KHR);
         if (cursorControl)
             showCursorBuffer(cursorControl, (AHardwareBuffer*) buffer);
-        else
-            cursorWriter.queueImage(env, image);
-    } else if (image)
-        ImageWriter::discardImage(env, image);
+        else if (!cursorQueue.queue(buffer))
+            texture = 0;
+    } else if (!cursorControl && buffer)
+        cursorQueue.cancel(buffer);
     glBindFramebuffer(GL_FRAMEBUFFER, 0);
-
-    if (lorieClearJniException(env))
-        texture = 0;
-    if (image)
-        env->DeleteLocalRef(image);
     return texture != 0;
 }
 
 void Renderer::updateCursor() {
     cursor.moved = FALSE;
-    if (!cursorWriter && !cursorControl) {
+    if (!cursorControl && !cursorQueue) {
         cursor.updated = FALSE;
         return;
     }

@@ -226,38 +226,7 @@ struct lorie_shared_server_state {
 #include <GLES2/gl2.h>
 #include <android/surface_control.h>
 #include "list.h"
-
-static inline __always_inline bool lorieClearJniException(JNIEnv* env) {
-    if (!env->ExceptionCheck())
-        return false;
-
-    env->ExceptionDescribe();
-    env->ExceptionClear();
-    return true;
-}
-
-class ImageWriter {
-public:
-    static void load(JNIEnv* env);
-
-    bool create(JNIEnv* env, jobject surface);
-    void close(JNIEnv* env);
-    explicit operator bool() const { return writer != nullptr; }
-
-    jobject dequeueImage(JNIEnv* env) const { return env->CallObjectMethod(writer, dequeueInputImage); }
-    void queueImage(JNIEnv* env, jobject image) const { env->CallVoidMethod(writer, queueInputImage, image); }
-    static void discardImage(JNIEnv* env, jobject image) { env->CallVoidMethod(image, closeImage); }
-
-    static void* graphicBuffer(JNIEnv* env, jobject image);
-
-private:
-    static jclass writerClass;
-    static jmethodID newInstance, closeWriter, dequeueInputImage, queueInputImage, closeImage;
-    static jmethodID getHardwareBuffer, closeHardwareBuffer;
-    static jfieldID nativeBufferField;
-
-    jobject writer = nullptr;
-};
+#include "utils.h"
 
 struct Renderer : lorie_renderer_state {
     EGLDisplay egl_display = EGL_NO_DISPLAY;
@@ -272,12 +241,12 @@ struct Renderer : lorie_renderer_state {
     pthread_t thread = 0;
     bool initDone = false, legacyDrawingRequired = false;
     volatile bool windowChanged = false, cursorSurfaceChanged = false, viewportChanged = false;
-    ANativeWindow* pendingWin = nullptr;
-    jobject pendingSurface = nullptr, pendingCursorSurface = nullptr;
-    ImageWriter cursorWriter;
+    ANativeWindow* pendingWin = nullptr, *pendingCursorWindow = nullptr, *cursorWindow = nullptr;
+    jobject pendingSurface = nullptr, pendingCursorSurface = nullptr, cursorSurface = nullptr;
+    SurfaceQueue cursorQueue;
     ASurfaceControl* cursorControl = nullptr;
     struct {
-        void* graphicBuffer;
+        void* buffer;
         EGLImageKHR image;
         GLuint texture;
     } cursorTargets[4]{};
@@ -337,12 +306,12 @@ struct Renderer : lorie_renderer_state {
     void applyView();
     void releaseWinAndSurface(ANativeWindow** anw, jobject* jsfc, EGLSurface* esfc);
     void refreshContext();
-    void setCursorSurface(JNIEnv* env, jobject surface);
+    void setCursorWindow(ANativeWindow* window, jobject surface);
     void closeCursorOutput();
     void refreshCursorOutput();
     void releaseCursorTargets();
     void* nextCursorBuffer(int w, int h);
-    GLuint cursorTargetTexture(void* graphicBuffer);
+    GLuint cursorTargetTexture(void* buffer);
     bool drawCursorImage(int w, int h);
     void updateCursor();
     void computePan(float cursorX, float cursorY, float sourceWidth, float sourceHeight, float* left, float* top) const;

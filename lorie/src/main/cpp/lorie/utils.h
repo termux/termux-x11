@@ -2,6 +2,7 @@
 #include <link.h>
 #include <string.h>
 #include <sys/types.h>
+#include <android/native_window.h>
 
 /*
  * Same as libutils utf16_to_utf8, which libbinder and libbinder_ndk use: a surrogate pair becomes 4 bytes,
@@ -31,3 +32,20 @@ template <typename Fn> bool forEachLibrary(const char *name, Fn &&fn) {
         return slash && !strcmp(slash + 1, context->name) && context->fn(info) ? 1 : 0;
     }, &context) != 0;
 }
+
+/* Draws into the buffers of a Surface's own queue through libgui's android::Surface methods; failures are reported to stderr */
+class SurfaceQueue {
+public:
+    bool create(ANativeWindow* window);
+    void close();
+    explicit operator bool() const { return surface != nullptr; }
+
+    /* Returns an ANativeWindowBuffer ready to be drawn into */
+    void* dequeue();
+    bool queue(void* buffer);
+    bool cancel(void* buffer);
+
+private:
+    ANativeWindow* window = nullptr;
+    void* surface = nullptr;
+};

@@ -1,5 +1,9 @@
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <poll.h>
+#include <unistd.h>
+#include <android/hardware_buffer.h>
 #include "utils.h"
 
 char *utf16ToUtf8(const char16_t *text, size_t length) {
@@ -129,4 +133,124 @@ void *findSymbol(const dl_phdr_info *info, const char *var, int type) {
 
 found:
     return (void*) (symtab[idx].st_value + info->dlpi_addr);
+}
+
+static struct {
+    void **vtable;
+    int (*connect)(void *self, int api);
+    int (*disconnect)(void *self, int api, int mode);
+    int (*setBuffersFormat)(void *self, int format);
+    int (*setUsage32)(void *self, uint32_t usage);
+    int (*setUsage64)(void *self, uint64_t usage);
+    int (*setSwapInterval)(void *self, int interval);
+    int (*dequeueBuffer)(void *self, void **buffer, int *fence);
+    int (*queueBuffer)(void *self, void *buffer, int fence);
+    int (*cancelBuffer)(void *self, void *buffer, int fence);
+} gui;
+
+/* Resolves the android::Surface methods in the libgui the process already has; reports every one that is missing */
+static bool loadGui() {
+    static int loaded = -1;
+    if (loaded != -1)
+        return loaded;
+
+    bool present = forEachLibrary("libgui.so", [](const dl_phdr_info *library) {
+        bool found = true;
+#define F(field, type, required, ...) \
+        for (const char *name : (const char*[]) { __VA_ARGS__ }) \
+            if (!*(void**) &gui.field) \
+                *(void**) &gui.field = findSymbol(library, name, type); \
+        if (required && !gui.field) \
+            found = false, fprintf(stderr, "SurfaceQueue: libgui.so has no %s\n", (const char*[]) { __VA_ARGS__ }[0]);
+        F(vtable, STT_OBJECT, true, "_ZTVN7android7SurfaceE")
+        F(connect, STT_FUNC, true, "_ZN7android7Surface7connectEi")
+        F(disconnect, STT_FUNC, true, "_ZN7android7Surface10disconnectEiNS_22IGraphicBufferProducer14DisconnectModeE", "_ZN7android7Surface10disconnectEi")
+        F(setBuffersFormat, STT_FUNC, true, "_ZN7android7Surface16setBuffersFormatEi")
+        F(setUsage32, STT_FUNC, false, "_ZN7android7Surface8setUsageEj")
+        F(setUsage64, STT_FUNC, false, sizeof(long) == 8 ? "_ZN7android7Surface8setUsageEm" : "_ZN7android7Surface8setUsageEy")
+        F(setSwapInterval, STT_FUNC, false, "_ZN7android7Surface15setSwapIntervalEi")
+        F(dequeueBuffer, STT_FUNC, true, "_ZN7android7Surface13dequeueBufferEPP19ANativeWindowBufferPi")
+        F(queueBuffer, STT_FUNC, true, "_ZN7android7Surface11queueBufferEP19ANativeWindowBufferi")
+        F(cancelBuffer, STT_FUNC, true, "_ZN7android7Surface12cancelBufferEP19ANativeWindowBufferi")
+#undef F
+        if (!gui.setUsage32 && !gui.setUsage64)
+            found = false, fprintf(stderr, "SurfaceQueue: libgui.so has no android::Surface::setUsage\n");
+        if (!gui.setSwapInterval)
+            fprintf(stderr, "SurfaceQueue: libgui.so has no android::Surface::setSwapInterval, dequeueBuffer may wait for the compositor\n");
+        if (!found)
+            gui = {};
+        return true;
+    });
+    if (!present)
+        fprintf(stderr, "SurfaceQueue: libgui.so is not loaded in this process\n");
+    return loaded = gui.vtable != nullptr;
+}
+
+bool SurfaceQueue::create(ANativeWindow *nativeWindow) {
+    if (!loadGui())
+        return false;
+
+    for (int i = 1; i <= 8 && !surface; i++)
+        if (((void**) nativeWindow)[-i] == gui.vtable + 2)
+            surface = (void**) nativeWindow - i;
+    if (!surface)
+        return fprintf(stderr, "SurfaceQueue: window %p is not an android::Surface of the loaded libgui.so\n", nativeWindow), false;
+
+    const uint64_t usage = AHARDWAREBUFFER_USAGE_GPU_FRAMEBUFFER | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE;
+    int status;
+    if ((status = gui.connect(surface, 1 /* NATIVE_WINDOW_API_EGL */))) {
+        fprintf(stderr, "SurfaceQueue: android::Surface::connect failed: %s\n", strerror(-status));
+        surface = nullptr;
+        return false;
+    }
+    if ((status = gui.setBuffersFormat(surface, WINDOW_FORMAT_RGBA_8888)))
+        fprintf(stderr, "SurfaceQueue: android::Surface::setBuffersFormat failed: %s\n", strerror(-status));
+    if ((status = gui.setUsage64 ? gui.setUsage64(surface, usage) : gui.setUsage32(surface, (uint32_t) usage)))
+        fprintf(stderr, "SurfaceQueue: android::Surface::setUsage failed: %s\n", strerror(-status));
+    if (gui.setSwapInterval && (status = gui.setSwapInterval(surface, 0)))
+        fprintf(stderr, "SurfaceQueue: android::Surface::setSwapInterval failed: %s\n", strerror(-status));
+    window = nativeWindow;
+    ANativeWindow_acquire(window);
+    return true;
+}
+
+void SurfaceQueue::close() {
+    if (!surface)
+        return;
+
+    int status = gui.disconnect(surface, 1 /* NATIVE_WINDOW_API_EGL */, 0 /* DisconnectMode::Api */);
+    if (status)
+        fprintf(stderr, "SurfaceQueue: android::Surface::disconnect failed: %s\n", strerror(-status));
+    ANativeWindow_release(window);
+    window = nullptr;
+    surface = nullptr;
+}
+
+void *SurfaceQueue::dequeue() {
+    void *buffer = nullptr;
+    int fence = -1;
+    int status = gui.dequeueBuffer(surface, &buffer, &fence);
+    if (status)
+        return fprintf(stderr, "SurfaceQueue: android::Surface::dequeueBuffer failed: %s\n", strerror(-status)), nullptr;
+    if (fence != -1) {
+        struct pollfd p = { .fd = fence, .events = POLLIN };
+        if (poll(&p, 1, 1000) != 1)
+            fprintf(stderr, "SurfaceQueue: the fence of the dequeued buffer did not signal within a second\n");
+        ::close(fence);
+    }
+    return buffer;
+}
+
+bool SurfaceQueue::queue(void *buffer) {
+    int status = gui.queueBuffer(surface, buffer, -1);
+    if (status)
+        fprintf(stderr, "SurfaceQueue: android::Surface::queueBuffer failed: %s\n", strerror(-status));
+    return !status;
+}
+
+bool SurfaceQueue::cancel(void *buffer) {
+    int status = gui.cancelBuffer(surface, buffer, -1);
+    if (status)
+        fprintf(stderr, "SurfaceQueue: android::Surface::cancelBuffer failed: %s\n", strerror(-status));
+    return !status;
 }

@@ -554,7 +554,8 @@ static void windowChanged(JNIEnv *env, __unused jobject cls, jobject surface) {
 }
 
 static void cursorWindowChanged(JNIEnv *env, __unused jobject cls, jobject surface) {
-    renderer.setCursorSurface(env, surface);
+    ANativeWindow* window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+    renderer.setCursorWindow(window, window ? env->NewGlobalRef(surface) : nullptr);
 }
 
 extern "C" void DDXNotifyFocusChanged(void) {

@@ -76,7 +76,7 @@ static char *packagePath(void) {
     if (pid > 0)
         waitpid(pid, NULL, 0);
 
-    for (char *line = strtok(output, "\n"); line; line = strtok(NULL, "\n"))
+    for (char *save, *line = strtok_r(output, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
         if (!strncmp(line, "package:", 8))
             return line + 8;
     return NULL;

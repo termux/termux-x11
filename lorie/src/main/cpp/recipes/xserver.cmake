@@ -291,6 +291,7 @@ add_library(Xlorie SHARED
         "lorie/cmdentrypoint.cpp"
         "lorie/loader.c"
         "lorie/binder-adapter.cpp"
+        "lorie/utils.cpp"
         "lorie/workqueue.cpp")
 target_include_directories(Xlorie PRIVATE ${inc} "libxcvt/include" "lorie" "${AIDL_HEADERS}")
 target_compile_definitions(Xlorie PRIVATE "LOADER=\"${LOADER}\"" "APPLICATION_ID=\"${APPLICATION_ID}\"")

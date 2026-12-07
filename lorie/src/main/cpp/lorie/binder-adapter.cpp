@@ -39,57 +39,7 @@
 #include <android/binder_status.h>
 #include <android/native_window_jni.h>
 #include "transport.h"
-
-/*
- * Same as libutils utf16_to_utf8, which libbinder and libbinder_ndk use: a surrogate pair becomes 4 bytes,
- * a lone surrogate is encoded as its own 3-byte sequence and U+0000 as a zero byte.
- */
-static char *utf16ToUtf8(const char16_t *text, size_t length) {
-    auto *out = (char*) malloc(length * 3 + 1), *p = out;
-    for (size_t i = 0; out && i < length; i++) {
-        uint32_t c = text[i];
-        if (c >= 0xd800 && c < 0xdc00 && i + 1 < length && text[i + 1] >= 0xdc00 && text[i + 1] < 0xe000)
-            c = 0x10000 + ((c - 0xd800) << 10) + (text[++i] - 0xdc00);
-        if (c < 0x80)
-            *p++ = (char) c;
-        else if (c < 0x800)
-            *p++ = (char) (0xc0 | c >> 6), *p++ = (char) (0x80 | (c & 0x3f));
-        else if (c < 0x10000)
-            *p++ = (char) (0xe0 | c >> 12), *p++ = (char) (0x80 | (c >> 6 & 0x3f)), *p++ = (char) (0x80 | (c & 0x3f));
-        else
-            *p++ = (char) (0xf0 | c >> 18), *p++ = (char) (0x80 | (c >> 12 & 0x3f)), *p++ = (char) (0x80 | (c >> 6 & 0x3f)), *p++ = (char) (0x80 | (c & 0x3f));
-    }
-    if (out)
-        *p = 0;
-    return out;
-}
-
-/*
- * Decodes like ART's NewStringUTF, through which the app_process path hands strings to Java: modified UTF-8 is
- * accepted too, so encoded surrogates pass through as they are and a 4-byte sequence becomes a surrogate pair.
- * Malformed bytes become U+FFFD. Returns the number of UTF-16 units or -1 if out is too small.
- */
-static ssize_t utf8ToUtf16(const char *text, char16_t *out, size_t size) {
-    size_t length = 0;
-    for (auto *p = (const uint8_t*) text; *p;) {
-        uint32_t c = *p++;
-        int extra = c >= 0xf0 ? 3 : c >= 0xe0 ? 2 : c >= 0xc0 ? 1 : 0;
-        bool stray = (c >= 0x80 && !extra) || c >= 0xf8;
-        c &= extra ? 0x3f >> extra : 0x7f;
-        for (; extra && (*p & 0xc0) == 0x80; extra--)
-            c = c << 6 | (*p++ & 0x3f);
-        if (stray || extra || c > 0x10ffff)
-            c = 0xfffd;
-        if (length + (c >= 0x10000 ? 2 : 1) > size)
-            return -1;
-        if (c >= 0x10000) {
-            out[length++] = (char16_t) (0xd800 + ((c - 0x10000) >> 10));
-            out[length++] = (char16_t) (0xdc00 + (c & 0x3ff));
-        } else
-            out[length++] = (char16_t) c;
-    }
-    return (ssize_t) length;
-}
+#include "utils.h"
 
 const char *const lorieTransportNames[LORIE_TRANSPORT_COUNT] = { "ndk", "libbinder", "art", "app_process" };
 
@@ -822,110 +772,6 @@ struct Redirect {
     void *to, *from;
 };
 
-static const ElfW(Dyn) *dynamicSection(const dl_phdr_info *info) {
-    for (int i = 0; i < info->dlpi_phnum; i++)
-        if (info->dlpi_phdr[i].p_type == PT_DYNAMIC)
-            return (const ElfW(Dyn)*) (info->dlpi_addr + info->dlpi_phdr[i].p_vaddr);
-    return nullptr;
-}
-
-static unsigned int elfHash(const char *name) {
-    unsigned int hi, hash = 0;
-    while (*name) {
-        hash = (hash << 4) + (unsigned char) *name++;
-        hi = hash & 0xf0000000;
-        hash ^= hi;
-        hash ^= hi >> 24;
-    }
-    return hash;
-}
-
-static unsigned int gnuHash(const char *name) {
-    unsigned int h = 5381;
-    while (*name)
-        h = h * 33 + (unsigned char) *name++;
-    return h;
-}
-
-/* Wine's find_symbol (loader/preloader.c) */
-static void *findSymbol(const dl_phdr_info *info, const char *var, int type) {
-    const ElfW(Dyn) *dyn = dynamicSection(info);
-    const ElfW(Sym) *symtab = nullptr;
-    const Elf32_Word *hashtab = nullptr;
-    const Elf32_Word *gnuHashtab = nullptr;
-    const char *strings = nullptr;
-    Elf32_Word idx;
-
-    if (!dyn)
-        return nullptr;
-
-    while (dyn->d_tag) {
-        if (dyn->d_tag == DT_STRTAB)
-            strings = (const char*) (dyn->d_un.d_ptr + info->dlpi_addr);
-        if (dyn->d_tag == DT_SYMTAB)
-            symtab = (const ElfW(Sym)*) (dyn->d_un.d_ptr + info->dlpi_addr);
-        if (dyn->d_tag == DT_HASH)
-            hashtab = (const Elf32_Word*) (dyn->d_un.d_ptr + info->dlpi_addr);
-        if (dyn->d_tag == DT_GNU_HASH)
-            gnuHashtab = (const Elf32_Word*) (dyn->d_un.d_ptr + info->dlpi_addr);
-        dyn++;
-    }
-
-    if (!symtab || !strings)
-        return nullptr;
-
-    if (gnuHashtab) {
-        const unsigned int hash = gnuHash(var);
-        const Elf32_Word nbuckets = gnuHashtab[0];
-        const Elf32_Word symbias = gnuHashtab[1];
-        const Elf32_Word nwords = gnuHashtab[2];
-        const ElfW(Addr) *bitmask = (const ElfW(Addr)*) (gnuHashtab + 4);
-        const Elf32_Word *buckets = (const Elf32_Word*) (bitmask + nwords);
-        const Elf32_Word *chains = buckets + nbuckets - symbias;
-
-        if (!(idx = buckets[hash % nbuckets]))
-            return nullptr;
-        do {
-            if ((chains[idx] & ~1u) == (hash & ~1u) &&
-                ELF32_ST_BIND(symtab[idx].st_info) == STB_GLOBAL &&
-                ELF32_ST_TYPE(symtab[idx].st_info) == type &&
-                !strcmp(strings + symtab[idx].st_name, var))
-                goto found;
-        } while (!(chains[idx++] & 1u));
-    } else if (hashtab) {
-        const unsigned int hash = elfHash(var);
-        const Elf32_Word nbuckets = hashtab[0];
-        const Elf32_Word *buckets = hashtab + 2;
-        const Elf32_Word *chains = buckets + nbuckets;
-
-        for (idx = buckets[hash % nbuckets]; idx; idx = chains[idx]) {
-            if (ELF32_ST_BIND(symtab[idx].st_info) == STB_GLOBAL &&
-                ELF32_ST_TYPE(symtab[idx].st_info) == type &&
-                !strcmp(strings + symtab[idx].st_name, var))
-                goto found;
-        }
-    }
-    return nullptr;
-
-found:
-    return (void*) (symtab[idx].st_value + info->dlpi_addr);
-}
-
-struct Libraries {
-    dl_phdr_info art, sigchains[4];
-    size_t sigchainCount;
-};
-
-static int findLibraries(dl_phdr_info *info, __unused size_t size, void *data) {
-    auto *libraries = (Libraries*) data;
-    const char *slash = info->dlpi_name ? strrchr(info->dlpi_name, '/') : nullptr;
-    if (slash && !libraries->art.dlpi_name && !strcmp(slash + 1, "libart.so"))
-        libraries->art = *info;
-    else if (slash && !strcmp(slash + 1, "libsigchain.so") && libraries->sigchainCount < std::size(libraries->sigchains))
-        libraries->sigchains[libraries->sigchainCount++] = *info;
-    return 0;
-}
-
 static int patchTable(const dl_phdr_info *info, const void *table, size_t size, size_t entrySize, const ElfW(Sym) *symtab, const char *strings,
                       ElfW(Addr) relroStart, ElfW(Addr) relroEnd, Redirect *redirects, size_t count) {
     long page = sysconf(_SC_PAGESIZE);
@@ -998,9 +844,11 @@ static int relink(const dl_phdr_info *info, Redirect *redirects, size_t count) {
  * above. Only import slots holding a dummy's own functions are rewritten, so every loaded libsigchain can be tried.
  */
 static bool redirectSigchain(void) {
-    Libraries libraries = {};
-    dl_iterate_phdr(findLibraries, &libraries);
-    if (!libraries.art.dlpi_name)
+    dl_phdr_info art = {};
+    if (!forEachLibrary("libart.so", [&](const dl_phdr_info *info) {
+        art = *info;
+        return true;
+    }))
         return true;
 
     static Redirect redirects7[] = {
@@ -1015,12 +863,11 @@ static bool redirectSigchain(void) {
         { "RemoveSpecialSignalHandlerFn", (void*) sigchain8::RemoveSpecialSignalHandlerFn },
         { "EnsureFrontOfChain", (void*) sigchain8::EnsureFrontOfChain },
     };
-    bool dummy = false, keyCreated = false;
+    bool dummy = false, keyCreated = false, keyFailed = false;
     int patched = 0;
-    for (size_t i = 0; i < libraries.sigchainCount; i++) {
-        const dl_phdr_info *sigchain = &libraries.sigchains[i];
+    forEachLibrary("libsigchain.so", [&](const dl_phdr_info *sigchain) {
         if (findSymbol(sigchain, "sigaction", STT_FUNC))
-            continue;
+            return false;
         dummy = true;
         bool nougat = !findSymbol(sigchain, "AddSpecialSignalHandlerFn", STT_FUNC);
         Redirect *redirects = nougat ? redirects7 : redirects8;
@@ -1028,9 +875,12 @@ static bool redirectSigchain(void) {
         for (size_t j = 0; j < count; j++)
             redirects[j].from = findSymbol(sigchain, redirects[j].name, STT_FUNC);
         if (!nougat && !keyCreated && !(keyCreated = !pthread_key_create(&sigchain8::handlingSignal, nullptr)))
-            return failed("pthread_key_create failed");
-        patched += relink(&libraries.art, redirects, count);
-    }
+            return keyFailed = true;
+        patched += relink(&art, redirects, count);
+        return false;
+    });
+    if (keyFailed)
+        return failed("pthread_key_create failed");
     return !dummy || patched > 0 || failed("libart imports nothing from the dummy libsigchain");
 }
 

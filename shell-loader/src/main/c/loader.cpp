@@ -297,9 +297,11 @@ static size_t readAll(int fd, char *buffer, size_t size) {
 /* termux-x11-preference through `am broadcast`, for Android versions where am still reports the broadcast result */
 static int amPreferences(int argc, char **argv) {
     static char input[16384], output[1 << 16];
-    static const char *args[4096] = { "am", "broadcast", "-a", "com.termux.x11.CHANGE_PREFERENCE", "-p", APPLICATION_ID };
-    const size_t base = 6, max = sizeof(args) / sizeof(args[0]) - 4;
+    static const char *args[4096];
+    const char *command[] = { "am", "broadcast", "-a", "com.termux.x11.CHANGE_PREFERENCE", "-p", APPLICATION_ID };
+    const size_t base = sizeof(command) / sizeof(command[0]), max = sizeof(args) / sizeof(args[0]) - 4;
     size_t count = base;
+    memcpy(args, command, sizeof(command));
     bool list = false;
 
     if (argc < 2) {

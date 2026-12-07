@@ -556,6 +556,7 @@ void Renderer::refreshContext() {
         return;
     }
 
+    disconnectWindow(win, 1 /* NATIVE_WINDOW_API_EGL */);
     sfc = eglCreateWindowSurface(egl_display, cfg, win, nullptr);
     if (sfc == EGL_NO_SURFACE)
         return vprintEglError("eglCreateWindowSurface failed", __LINE__);

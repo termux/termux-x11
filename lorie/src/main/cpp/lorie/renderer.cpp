@@ -449,22 +449,15 @@ void Renderer::removeBuffer(uint64_t id) {
     pthread_spin_unlock(&bufferLock);
 }
 
-void Renderer::setWindow(JNIEnv *env, jobject jsfc) {
-    ANativeWindow* newWin = jsfc ? ANativeWindow_fromSurface(env, jsfc) : nullptr;
-
+void Renderer::setWindow(ANativeWindow* newWin, jobject jsfc) {
     pthread_mutex_lock(&stateLock);
     while(windowChanged)
         pthread_cond_wait(&stateChangeFinishCond, &stateLock);
 
-    if (newWin && win == newWin) {
-        ANativeWindow_release(newWin);
-        pthread_mutex_unlock(&stateLock);
-        return;
-    }
-
+    if (!newWin || win != newWin)
+        expectedW = expectedH = 0;
     pendingWin = newWin;
-    pendingSurface = newWin ? env->NewGlobalRef(jsfc) : nullptr;
-    expectedW = expectedH = 0;
+    pendingSurface = jsfc;
     windowChanged = TRUE;
 
     pthread_cond_signal(&stateCond);
@@ -532,6 +525,16 @@ void Renderer::applyView() {
 }
 
 void Renderer::refreshContext() {
+    if (pendingWin && pendingWin == win) {
+        ANativeWindow_release(pendingWin);
+        if (pendingSurface)
+            rendererEnv->DeleteGlobalRef(pendingSurface);
+        pendingWin = nullptr;
+        pendingSurface = nullptr;
+        windowChanged = FALSE;
+        return;
+    }
+
     int width = pendingWin ? ANativeWindow_getWidth(pendingWin) : 0;
     int height = pendingWin ? ANativeWindow_getHeight(pendingWin) : 0;
     log("rendererSetWindow %p %d %d", pendingWin, width, height);

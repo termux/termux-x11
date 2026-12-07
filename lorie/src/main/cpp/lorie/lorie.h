@@ -302,7 +302,7 @@ struct Renderer : lorie_renderer_state {
     bool needsLegacyDrawing();
     void addBuffer(LorieBuffer* buf);
     void removeBuffer(uint64_t id);
-    void setWindow(JNIEnv* env, jobject jsfc);
+    void setWindow(ANativeWindow* newWin, jobject jsfc);
     void applyView();
     void releaseWinAndSurface(ANativeWindow** anw, jobject* jsfc, EGLSurface* esfc);
     void refreshContext();

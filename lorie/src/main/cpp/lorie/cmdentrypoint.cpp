@@ -550,7 +550,8 @@ void lorieSendShownChanged(void) {
 }
 
 static void windowChanged(JNIEnv *env, __unused jobject cls, jobject surface) {
-    renderer.setWindow(env, surface);
+    ANativeWindow* window = surface ? ANativeWindow_fromSurface(env, surface) : nullptr;
+    renderer.setWindow(window, window ? env->NewGlobalRef(surface) : nullptr);
 }
 
 static void cursorWindowChanged(JNIEnv *env, __unused jobject cls, jobject surface) {

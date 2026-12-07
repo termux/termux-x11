@@ -33,6 +33,9 @@ template <typename Fn> bool forEachLibrary(const char *name, Fn &&fn) {
     }, &context) != 0;
 }
 
+/* Disconnects the producer connected to the window with the given NATIVE_WINDOW_API_*, also one that died while connected */
+void disconnectWindow(ANativeWindow* window, int api);
+
 /* Draws into the buffers of a Surface's own queue through libgui's android::Surface methods; failures are reported to stderr */
 class SurfaceQueue {
 public:

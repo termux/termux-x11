@@ -26,6 +26,7 @@ import dalvik.annotation.optimization.CriticalNative;
 
 import java.io.OutputStream;
 import java.io.PrintStream;
+import java.lang.reflect.Method;
 import java.net.URL;
 
 @Keep @SuppressLint({"StaticFieldLeak", "UnsafeDynamicallyLoadedCode"})
@@ -43,6 +44,14 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
      * @param args The command-line arguments
      */
     public static void main(String[] args) {
+        try {
+            Method setExitWithoutCleanup = Class.forName("com.android.internal.os.RuntimeInit").getDeclaredMethod("nativeSetExitWithoutCleanup", boolean.class);
+            setExitWithoutCleanup.setAccessible(true);
+            setExitWithoutCleanup.invoke(null, true);
+        } catch (ReflectiveOperationException e) {
+            Log.e("CmdEntryPoint", "Failed to disable static destructors at exit", e);
+        }
+
         if (args.length > 0 && "--client-info".equals(args[0]))
             System.exit(printClientInfo(args) ? 0 : 1);
 

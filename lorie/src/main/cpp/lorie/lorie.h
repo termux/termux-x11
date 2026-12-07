@@ -60,6 +60,23 @@ extern const size_t lorieExtendedKeysCount;
 void registerCmdEntryPointNatives(JNIEnv *env);
 void lorieListenForKnocks(int port, const char *tag);
 
+/* Sends the activity the broadcast offering it the X server, carrying the document tag set through setDocumentTag; implemented by CmdEntryPoint under app_process and by lorieMain over a binder transport */
+typedef struct {
+    void (*sendBroadcast)(void);
+    void (*sendBroadcastDelayed)(void);
+    void (*setDocumentTag)(const char *tag);
+} lorieServerHost;
+
+/* Starts the X server thread with the given command line; vm is NULL without a JVM */
+bool lorieStartServer(int argc, char **argv, JavaVM *vm, const lorieServerHost *host);
+int lorieCreateXConnection(void);
+int lorieCreateLogcatOutput(void);
+void lorieReportFatalError(const char *message);
+/* Both take over the reference to the window */
+void lorieWindowChanged(ANativeWindow *window);
+void lorieCursorWindowChanged(ANativeWindow *window);
+bool lorieActivityIsConnected(void);
+
 typedef enum {
     EVENT_UNKNOWN __unused = 0,
     EVENT_SHARED_SERVER_STATE,

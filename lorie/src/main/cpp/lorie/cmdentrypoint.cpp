@@ -53,16 +53,44 @@ static jobject thiz = nullptr;
 static jmethodID sendBroadcast = nullptr;
 static jmethodID sendBroadcastDelayed = nullptr;
 static jmethodID setDocumentTag = nullptr;
+static const lorieServerHost* host = nullptr;
+
+static const lorieServerHost javaHost = {
+    .sendBroadcast = []() { serverEnv->CallVoidMethod(thiz, sendBroadcast); },
+    .sendBroadcastDelayed = []() { serverEnv->CallVoidMethod(thiz, sendBroadcastDelayed); },
+    .setDocumentTag = [](const char* tag) { serverEnv->CallVoidMethod(thiz, setDocumentTag, tag ? serverEnv->NewStringUTF(tag) : nullptr); },
+};
 
 static jboolean start(JNIEnv *env, jobject self, jobjectArray args) {
-    pthread_t t;
-
     thiz = env->NewGlobalRef(self);
     if (!thiz)
         FatalError("Failed to create a global reference for the CmdEntryPoint instance");
     sendBroadcast = env->GetMethodID(env->GetObjectClass(self), "sendBroadcast", "()V");
     sendBroadcastDelayed = env->GetMethodID(env->GetObjectClass(self), "sendBroadcastDelayed", "()V");
     setDocumentTag = env->GetMethodID(env->GetObjectClass(self), "setDocumentTag", "(Ljava/lang/String;)V");
+
+    int count = env->GetArrayLength(args) + 1;
+    auto** copies = (char**) calloc(count + 1, sizeof(char*));
+    copies[0] = (char*) "Xlorie";
+    for (int i = 1; i < count; i++) {
+        auto js = (jstring) env->GetObjectArrayElement(args, i - 1);
+        const char *pjc = env->GetStringUTFChars(js, JNI_FALSE);
+        copies[i] = strdup(pjc);
+        env->ReleaseStringUTFChars(js, pjc);
+    }
+
+    JavaVM* javaVm;
+    env->GetJavaVM(&javaVm);
+    return lorieStartServer(count, copies, javaVm, &javaHost);
+}
+
+bool lorieStartServer(int serverArgc, char** serverArgv, JavaVM* javaVm, const lorieServerHost* serverHost) {
+    pthread_t t;
+
+    argc = serverArgc;
+    argv = serverArgv;
+    vm = javaVm;
+    host = serverHost;
     auto detectTracer = []() -> Bool {
         FILE *fp;
         char line[256];
@@ -85,18 +113,6 @@ static jboolean start(JNIEnv *env, jobject self, jobjectArray args) {
         fclose(fp);
         return pid != 0;
     };
-    // execv's argv array is a bit incompatible with Java's String[], so we do some converting here...
-    argc = env->GetArrayLength(args) + 1; // Leading executable path
-    argv = (char**) calloc(argc, sizeof(char*));
-
-    argv[0] = (char*) "Xlorie";
-    for(int i=1; i<argc; i++) {
-        auto js = (jstring) env->GetObjectArrayElement(args, i - 1);
-        const char *pjc = env->GetStringUTFChars(js, JNI_FALSE);
-        argv[i] = (char *) calloc(strlen(pjc) + 1, sizeof(char)); //Extra char for the terminating NULL
-        strcpy((char *) argv[i], pjc);
-        env->ReleaseStringUTFChars(js, pjc);
-    }
 
     {
         cpu_set_t mask;
@@ -139,7 +155,7 @@ static jboolean start(JNIEnv *env, jobject self, jobjectArray args) {
         char* error = (char*) "$TMPDIR is not set. Normally it is pointing to /tmp of a container.";
         log(ERROR, "%s", error);
         dprintf(2, "%s\n", error);
-        return JNI_FALSE;
+        return false;
     }
 
     {
@@ -199,28 +215,26 @@ static jboolean start(JNIEnv *env, jobject self, jobjectArray args) {
         char* error = (char*) "$XKB_CONFIG_ROOT is not set. Normally it is pointing to /usr/share/X11/xkb of a container.";
         log(ERROR, "%s", error);
         dprintf(2, "%s\n", error);
-        return JNI_FALSE;
+        return false;
     }
 
     XkbBaseDirectory = getenv("XKB_CONFIG_ROOT");
     if (access(XkbBaseDirectory, F_OK) != 0) {
         log(ERROR, "%s is unaccessible: %s\n", XkbBaseDirectory, strerror(errno));
         printf("%s is unaccessible: %s\n", XkbBaseDirectory, strerror(errno));
-        return JNI_FALSE;
+        return false;
     }
-
-    env->GetJavaVM(&vm);
 
     AChoreographer *choreographer = AChoreographer_getInstance();
     // Trigger it first time
     AChoreographer_postFrameCallback(choreographer, (AChoreographer_frameCallback) lorieChoreographerFrameCallback, choreographer);
 
     pthread_create(&t, nullptr, +[](void* cookie) -> void* {
-        if (((JavaVM*) cookie)->AttachCurrentThread(&serverEnv, nullptr) != JNI_OK)
+        if (cookie && ((JavaVM*) cookie)->AttachCurrentThread(&serverEnv, nullptr) != JNI_OK)
             FatalError("Failed to attach the X server thread to the JVM");
         exit(dix_main(argc, (char**) argv, (char*[]) { nullptr }));
     }, vm);
-    return JNI_TRUE;
+    return true;
 }
 
 static Bool handleTouchEvent(__unused ClientPtr pClient, void *closure) {
@@ -559,6 +573,18 @@ static void cursorWindowChanged(JNIEnv *env, __unused jobject cls, jobject surfa
     renderer.setCursorWindow(window, window ? env->NewGlobalRef(surface) : nullptr);
 }
 
+void lorieWindowChanged(ANativeWindow* window) {
+    renderer.setWindow(window, nullptr);
+}
+
+void lorieCursorWindowChanged(ANativeWindow* window) {
+    renderer.setCursorWindow(window, nullptr);
+}
+
+bool lorieActivityIsConnected(void) {
+    return conn_fd != -1;
+}
+
 extern "C" void DDXNotifyFocusChanged(void) {
     if (conn_fd != -1) {
         lorieEvent e = { .type = EVENT_WINDOW_FOCUS_CHANGED };
@@ -566,10 +592,8 @@ extern "C" void DDXNotifyFocusChanged(void) {
     }
 }
 
-static jobject getXConnection(JNIEnv *env, __unused jobject cls) {
+int lorieCreateXConnection(void) {
     int client[2];
-    jclass ParcelFileDescriptorClass = env->FindClass("android/os/ParcelFileDescriptor");
-    jmethodID adoptFd = env->GetStaticMethodID(ParcelFileDescriptorClass, "adoptFd", "(I)Landroid/os/ParcelFileDescriptor;");
     socketpair(AF_UNIX, SOCK_STREAM, 0, client);
     QueueWorkProc(+[](__unused ClientPtr pClient, void *closure) -> Bool {
         InputThreadRegisterDev((int) (int64_t) closure, handleLorieEvents, nullptr);
@@ -578,13 +602,20 @@ static jobject getXConnection(JNIEnv *env, __unused jobject cls) {
         return TRUE;
     }, nullptr, (void*) (int64_t) client[1]);
     lorieWakeServer();
-
-    return env->CallStaticObjectMethod(ParcelFileDescriptorClass, adoptFd, client[0]);
+    return client[0];
 }
 
-static jobject getLogcatOutput(JNIEnv *env, __unused jobject cls) {
+static jobject adoptFd(JNIEnv *env, int fd) {
     jclass ParcelFileDescriptorClass = env->FindClass("android/os/ParcelFileDescriptor");
-    jmethodID adoptFd = env->GetStaticMethodID(ParcelFileDescriptorClass, "adoptFd", "(I)Landroid/os/ParcelFileDescriptor;");
+    jmethodID adopt = env->GetStaticMethodID(ParcelFileDescriptorClass, "adoptFd", "(I)Landroid/os/ParcelFileDescriptor;");
+    return env->CallStaticObjectMethod(ParcelFileDescriptorClass, adopt, fd);
+}
+
+static jobject getXConnection(JNIEnv *env, __unused jobject cls) {
+    return adoptFd(env, lorieCreateXConnection());
+}
+
+int lorieCreateLogcatOutput(void) {
     const char *debug = getenv("TERMUX_X11_DEBUG");
     if (debug && !strcmp(debug, "1")) {
         pthread_t t;
@@ -599,24 +630,31 @@ static jobject getLogcatOutput(JNIEnv *env, __unused jobject cls) {
             close((int) (int64_t) arg);
             return nullptr;
         }, (void*) (uint64_t) p[0]);
-        return env->CallStaticObjectMethod(ParcelFileDescriptorClass, adoptFd, p[1]);
+        return p[1];
     }
-    return nullptr;
+    return -1;
 }
 
-static void reportFatalError(JNIEnv *env, __unused jobject cls, jstring message) {
+static jobject getLogcatOutput(JNIEnv *env, __unused jobject cls) {
+    int fd = lorieCreateLogcatOutput();
+    return fd != -1 ? adoptFd(env, fd) : nullptr;
+}
+
+void lorieReportFatalError(const char *message) {
     if (conn_fd != -1)
         return;
-
-    const char *chars = env->GetStringUTFChars(message, nullptr);
-    char *copy = strdup(chars);
-    env->ReleaseStringUTFChars(message, chars);
 
     QueueWorkProc(+[](__unused ClientPtr pClient, void *closure) -> Bool {
         // Runs the same teardown as any other FatalError, on the server's own thread.
         FatalError("%s", (char *) closure);
-    }, nullptr, copy);
+    }, nullptr, strdup(message));
     lorieWakeServer();
+}
+
+static void reportFatalError(JNIEnv *env, __unused jobject cls, jstring message) {
+    const char *chars = env->GetStringUTFChars(message, nullptr);
+    lorieReportFatalError(chars);
+    env->ReleaseStringUTFChars(message, chars);
 }
 
 // Called from OsVendorInit() once the display number and "-tag" argument (if any) are resolved,
@@ -625,14 +663,14 @@ void lorieListenForKnocks(int port, const char *tag) {
     struct sockaddr_in address = { .sin_family = AF_INET, .sin_port = htons(port), .sin_addr = { .s_addr = INADDR_ANY } };
     int fd, reuse = 1;
 
-    serverEnv->CallVoidMethod(thiz, setDocumentTag, tag ? serverEnv->NewStringUTF(tag) : nullptr);
+    host->setDocumentTag(tag);
 
     // Even in the case if it will fail for some reason everything will work fine
     // But connection will be delayed a bit
 
     if ((fd = socket(AF_INET, SOCK_STREAM, 0)) < 0) {
         log(ERROR, "Failed to create the knock-listening socket: %s", strerror(errno));
-        serverEnv->CallVoidMethod(thiz, sendBroadcastDelayed);
+        host->sendBroadcastDelayed();
         return;
     }
 
@@ -642,14 +680,14 @@ void lorieListenForKnocks(int port, const char *tag) {
     if (bind(fd, (struct sockaddr *) &address, sizeof(address)) < 0) {
         log(ERROR, "Failed to bind the knock-listening socket to port %d: %s", port, strerror(errno));
         close(fd);
-        serverEnv->CallVoidMethod(thiz, sendBroadcastDelayed);
+        host->sendBroadcastDelayed();
         return;
     }
 
     if (listen(fd, 5) < 0) {
         log(ERROR, "Failed to listen on the knock-listening socket: %s", strerror(errno));
         close(fd);
-        serverEnv->CallVoidMethod(thiz, sendBroadcastDelayed);
+        host->sendBroadcastDelayed();
         return;
     }
 
@@ -674,12 +712,12 @@ void lorieListenForKnocks(int port, const char *tag) {
             (count = recv(client, buffer, sizeof(buffer), MSG_DONTWAIT)) > 0 &&
             !memcmp(buffer, MAGIC, min(count, sizeof(MAGIC)))) {
             log(DEBUG, "New client connection!\n");
-            serverEnv->CallVoidMethod(thiz, sendBroadcast);
+            host->sendBroadcast();
         }
         close(client);
     }, X_NOTIFY_READ, NULL);
 
-    serverEnv->CallVoidMethod(thiz, sendBroadcastDelayed);
+    host->sendBroadcastDelayed();
 }
 
 void registerCmdEntryPointNatives(JNIEnv *env) {

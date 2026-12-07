@@ -116,13 +116,51 @@ static bool centralDirectory(int fd, off_t *offset, uint32_t *size) {
     return false;
 }
 
-/* DER certificate of the key the Termux:X11 APK is signed with, embedded at build time */
-__asm__(".pushsection .rodata\n"
-        "expectedCertificate:\n"
-        ".incbin \"" CERTIFICATE "\"\n"
-        "expectedCertificateEnd:\n"
-        ".popsection");
-__attribute__((visibility("hidden"))) extern const uint8_t expectedCertificate[], expectedCertificateEnd[];
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc23-extensions"
+static constexpr uint8_t keystore[] = {
+#embed KEYSTORE
+};
+#pragma clang diagnostic pop
+
+struct CertificateRange { size_t offset, size; };
+
+/* Location of the certificate of the first entry of the JKS keystore the Termux:X11 APK is signed with */
+static constexpr CertificateRange certificateRange = [] {
+    size_t position = 0;
+    auto read = [&](size_t size) {
+        uint64_t value = 0;
+        while (size--)
+            value = value << 8 | keystore[position++];
+        return value;
+    };
+    uint64_t magic = read(4);
+    [[maybe_unused]] uint64_t version = read(4), entryCount = read(4);
+    uint64_t entryTag = read(4);
+    uint64_t aliasLength = read(2);
+    position += aliasLength;
+    [[maybe_unused]] uint64_t creationDate = read(8);
+    if (entryTag == 1) {
+        uint64_t privateKeyLength = read(4);
+        position += privateKeyLength;
+        [[maybe_unused]] uint64_t certificateChainLength = read(4);
+    }
+    uint64_t certificateTypeLength = read(2);
+    position += certificateTypeLength;
+    size_t certificateLength = read(4);
+    return magic == 0xfeedfeed ? CertificateRange { position, certificateLength } : CertificateRange {};
+}();
+static_assert(certificateRange.size, "KEYSTORE is not a JKS keystore");
+
+struct Certificate { uint8_t data[certificateRange.size]; };
+
+/* DER certificate of the key the Termux:X11 APK is signed with; only these bytes of the keystore end up in the binary */
+static constexpr Certificate expectedCertificate = [] {
+    Certificate certificate {};
+    for (size_t i = 0; i < sizeof(certificate.data); i++)
+        certificate.data[i] = keystore[certificateRange.offset + i];
+    return certificate;
+}();
 
 /*
  * Checks that the APK is signed by the expected key: reads the APK Signing Block that sits right before the
@@ -167,8 +205,8 @@ static bool verify(int fd) {
                 && (p = signedData, field(&p, signedData + signedDataSize, &digests, &digestsSize))
                 && field(&p, signedData + signedDataSize, &certificates, &certificatesSize)
                 && (p = certificates, field(&p, certificates + certificatesSize, &certificate, &certificateSize)))
-            found = certificateSize == expectedCertificateEnd - expectedCertificate
-                    && !memcmp(certificate, expectedCertificate, certificateSize);
+            found = certificateSize == sizeof(expectedCertificate.data)
+                    && !memcmp(certificate, expectedCertificate.data, certificateSize);
     }
     free(block);
     return found;

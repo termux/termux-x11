@@ -1,5 +1,4 @@
 #ifdef LOADER_IMPL
-#define _GNU_SOURCE
 #include <android/api-level.h>
 #include <android/log.h>
 #include <dlfcn.h>
@@ -143,7 +142,7 @@ static bool verify(int fd) {
     uint64_t blockSize = u64(footer);
     if (blockSize < 24 || blockSize > (16 << 20) || blockSize + 8 > (uint64_t) cdOffset)
         return false;
-    uint8_t *block = malloc(blockSize - 24);
+    uint8_t *block = (uint8_t*) malloc(blockSize - 24);
     bool found = false;
     if (block && readAt(fd, block, blockSize - 24, cdOffset - blockSize)) {
         const uint8_t *signers = NULL, *end = block + blockSize - 24;
@@ -201,10 +200,10 @@ static bool openLibrary(char **apk, void **library) {
 }
 
 /* Returns the client API table of the installed Termux:X11, NULL if it cannot be loaded or has no client API */
-__attribute__((visibility("default"))) const void *lorieLoadInterface(void) {
+extern "C" __attribute__((visibility("default"))) const void *lorieLoadInterface(void) {
     char *apk;
     void *library;
-    const void *(*getInterface)(void) = openLibrary(&apk, &library) && library ? dlsym(library, "lorieGetInterface") : NULL;
+    auto getInterface = (const void *(*)(void)) (openLibrary(&apk, &library) && library ? dlsym(library, "lorieGetInterface") : NULL);
     return getInterface ? getInterface() : NULL;
 }
 
@@ -232,7 +231,7 @@ int main(int argc, char **argv) {
     if (!openLibrary(&apk, &library))
         return 1;
 
-    int (*lorieMain)(int, char**, const char*) = library ? dlsym(library, "lorieMain") : NULL;
+    auto lorieMain = (int (*)(int, char**, const char*)) (library ? dlsym(library, "lorieMain") : NULL);
     if (!lorieMain) {
         __android_log_print(ANDROID_LOG_INFO, LOG_TAG, "falling back to app_process");
         return startAppProcess(argc, argv, apk);
@@ -366,7 +365,7 @@ static int startAppProcess(int argc, char **argv, const char *apk) {
     backup("LD_LIBRARY_PATH");
     backup("LD_PRELOAD");
     backup("CLASSPATH");
-    const char **args = calloc(prefixCount + argc, sizeof(char*));
+    const char **args = (const char**) calloc(prefixCount + argc, sizeof(char*));
     memcpy(args, prefix, sizeof(prefix));
     memcpy(args + prefixCount, argv + 1, (argc - 1) * sizeof(char*));
     unsetenv("LD_LIBRARY_PATH");

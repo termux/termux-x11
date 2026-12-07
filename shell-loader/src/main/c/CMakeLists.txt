@@ -13,5 +13,7 @@ string(REPLACE "armv7-a" "arm" HOSTTYPE "${CMAKE_SYSTEM_PROCESSOR}")
 # Programs linked against the loader get its installed path as DT_NEEDED.
 target_link_options(loader PRIVATE -s -nostdlib++ "-Wl,-soname,${TERMUX_PREFIX}/bin/termux-x11")
 target_link_libraries(loader dl log)
-set_target_properties(loader PROPERTIES ENABLE_EXPORTS TRUE CXX_VISIBILITY_PRESET hidden
-        RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}/${HOSTTYPE}")
+set_target_properties(loader PROPERTIES ENABLE_EXPORTS TRUE CXX_VISIBILITY_PRESET hidden)
+if (OUTPUT_DIR)
+    set_target_properties(loader PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${OUTPUT_DIR}/${HOSTTYPE}")
+endif ()

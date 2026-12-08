@@ -3,7 +3,9 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <link.h>
+#include <poll.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -31,12 +33,12 @@ static bool askClientInfo(const char *apk, char *output, size_t size) {
         _exit(127);
     }
     close(out[1]);
-    size_t length = pid > 0 ? readAll(out[0], output, size) : 0;
+    int status = readChild(pid, out[0], output, size);
     close(out[0]);
-    int status = 0;
-    if (pid > 0)
-        waitpid(pid, &status, 0);
-    return pid > 0 && WIFEXITED(status) && !WEXITSTATUS(status) && length && strchr(output, '\n');
+    bool recorded = pid > 0 && status != -1 && WIFEXITED(status) && !WEXITSTATUS(status) && strchr(output, '\n');
+    if (!recorded)
+        fputs(status == -1 ? appNotResponding : "Failed to record the broadcasts through app_process\n", stderr);
+    return recorded;
 }
 
 static int findBuildId(struct dl_phdr_info *info, size_t size, void *data) {
@@ -124,7 +126,9 @@ static bool clientInfoGet(const char *apk, bool refresh, lorieTransport (*probe)
             return true;
     }
 
-    if (!askClientInfo(apk, output, sizeof(output)) || !splitRecordings(strcpy(recordings, output), info)) {
+    if (!askClientInfo(apk, output, sizeof(output)))
+        return false;
+    if (!splitRecordings(strcpy(recordings, output), info)) {
         fputs("Failed to record the broadcasts through app_process\n", stderr);
         return false;
     }
@@ -220,13 +224,14 @@ static const char *probeConnection(void) {
 /* Where the probe reports each transport: stdout for --probe, nowhere when it only picks the transport */
 static FILE *report;
 
-/* Runs the check in a child process so a crash or a transport that cannot be unloaded does not affect the others */
+/* Runs the check in a child process so a crash, a hang (killed after 10 s) or a transport that cannot be unloaded does not affect the others */
 static bool probeTransport(lorieTransport transport, const char *recording) {
     const char *name = lorieTransportNames[transport];
     if (report)
         fflush(report);
     pid_t pid = fork();
     if (pid == 0) {
+        alarm(10);
         const char *failure = !lorieTransportLoad(transport, ICmdEntryInterface_DESCRIPTOR, probeTransact) ? "cannot be loaded"
                 : !lorieTransportSendBroadcast(recording, NULL) ? "loaded, sending the broadcast failed" : probeConnection();
         if (report) {
@@ -239,7 +244,9 @@ static bool probeTransport(lorieTransport transport, const char *recording) {
     int status = 0;
     if (pid < 0 || waitpid(pid, &status, 0) < 0)
         return false;
-    if (WIFSIGNALED(status) && report)
+    if (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM && report)
+        fprintf(report, "%s: did not finish in 10 seconds\n", name);
+    else if (WIFSIGNALED(status) && report)
         fprintf(report, "%s: crashed with signal %d\n", name, WTERMSIG(status));
     return WIFEXITED(status) && !WEXITSTATUS(status);
 }

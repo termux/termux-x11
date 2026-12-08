@@ -12,10 +12,13 @@
 #include <time.h>
 #include <unistd.h>
 #include <android/api-level.h>
+#include <android/log.h>
+#include <android/looper.h>
 #include <sys/stat.h>
 #include <sys/system_properties.h>
 #include <sys/wait.h>
 #include "transport.h"
+#include "lorie.h"
 #include "ICmdEntryInterface.h"
 #include "IRemoteCmdImterface.h"
 #include LOADER
@@ -105,7 +108,7 @@ static void cachePath(char *path, size_t size) {
 /*
  * The recordings and the transport that reached Termux:X11 with them, cached in one file until the system
  * (ro.build.fingerprint, changes with every OTA), libXlorie (GNU build-id) or the rest of the APK (mtime, size) changes.
- * Fresh recordings are cached only if probe finds a transport for them.
+ * Fresh recordings are cached only if probe finds a transport for them; without probe they are only recorded.
  */
 static bool clientInfoGet(const char *apk, bool refresh, lorieTransport (*probe)(const char *untagged), clientInfo *info) {
     static char output[1 << 16], recordings[sizeof(output)];
@@ -132,6 +135,8 @@ static bool clientInfoGet(const char *apk, bool refresh, lorieTransport (*probe)
         fputs("Failed to record the broadcasts through app_process\n", stderr);
         return false;
     }
+    if (!probe)
+        return true;
     if ((info->transport = probe(info->untagged)) == LORIE_TRANSPORT_APP_PROCESS)
         return false;
     if ((fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600)) != -1) {
@@ -356,11 +361,130 @@ static int preferences(int argc, char **argv, const char *apk) {
     return preferenceReply.code;
 }
 
+/* ICmdEntryInterface of the X server, what CmdEntryPoint implements in app_process */
+static bool serverTransact(uint32_t code, const lorieParcel *in, lorieParcel *out) {
+    switch (code) {
+        case ICmdEntryInterface_getXConnection:
+        case ICmdEntryInterface_getLogcatOutput: {
+            int fd = code == ICmdEntryInterface_getXConnection ? lorieCreateXConnection() : lorieCreateLogcatOutput();
+            lorieParcelWriteNoException(out);
+            lorieParcelWriteFileDescriptor(out, fd);
+            if (fd != -1)
+                close(fd);
+            return true;
+        }
+        case ICmdEntryInterface_reportFatalError: {
+            char *message = lorieParcelReadString(in);
+            lorieParcelWriteNoException(out);
+            lorieReportFatalError(message ? message : "");
+            free(message);
+            return true;
+        }
+        case ICmdEntryInterface_windowChanged:
+        case ICmdEntryInterface_cursorWindowChanged: {
+            ANativeWindow *window = lorieParcelReadSurface(in);
+            lorieParcelWriteNoException(out);
+            (code == ICmdEntryInterface_windowChanged ? lorieWindowChanged : lorieCursorWindowChanged)(window);
+            return true;
+        }
+        case ICmdEntryInterface_isProbing:
+            lorieParcelWriteNoException(out);
+            lorieParcelWriteInt32(out, 0);
+            return true;
+        case ICmdEntryInterface_probeDrawn:
+            lorieParcelWriteNoException(out);
+            return true;
+        default:
+            return false;
+    }
+}
+
+static pthread_mutex_t broadcastLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t broadcastCond = PTHREAD_COND_INITIALIZER;
+static struct {
+    clientInfo info;
+    char *tag;
+    bool started, knocked;
+} server;
+
+/* Same schedule as CmdEntryPoint: every second until the activity is connected, 250 ms after a knock on the port */
+static void *broadcastThread(__unused void *unused) {
+    bool failedOnce = false;
+    pthread_mutex_lock(&broadcastLock);
+    for (bool knocked = false;; knocked = server.knocked) {
+        server.knocked = false;
+        pthread_mutex_unlock(&broadcastLock);
+        if (knocked)
+            usleep(250000);
+        if (knocked || !lorieActivityIsConnected()) {
+            if (!lorieTransportSendBroadcast(server.tag ? server.info.tagged : server.info.untagged, server.tag) && !failedOnce) {
+                fprintf(stderr, "Failed to send the broadcast through %s\n", lorieTransportNames[server.info.transport]);
+                failedOnce = true;
+            }
+        }
+
+        struct timespec deadline;
+        clock_gettime(CLOCK_REALTIME, &deadline);
+        deadline.tv_sec += 1;
+        pthread_mutex_lock(&broadcastLock);
+        if (!server.knocked)
+            pthread_cond_timedwait(&broadcastCond, &broadcastLock, &deadline);
+    }
+    return NULL;
+}
+
+static void serverSendBroadcast(void) {
+    pthread_mutex_lock(&broadcastLock);
+    server.knocked = true;
+    pthread_cond_signal(&broadcastCond);
+    pthread_mutex_unlock(&broadcastLock);
+}
+
+static void serverSendBroadcastDelayed(void) {
+    pthread_t thread;
+    if (!server.started)
+        server.started = !pthread_create(&thread, NULL, broadcastThread, NULL);
+}
+
+static void serverSetDocumentTag(const char *tag) {
+    server.tag = tag ? strdup(tag) : NULL;
+}
+
+/*
+ * Runs the X server through app_process, or in this process if TERMUX_X11_TRANSPORT names a binder transport to talk to the activity;
+ * a named transport that fails is an error, not a fallback.
+ */
+static int startServer(int argc, char **argv, const char *apk) {
+    static const lorieServerHost host = { serverSendBroadcast, serverSendBroadcastDelayed, serverSetDocumentTag };
+    const char *name = getenv("TERMUX_X11_TRANSPORT");
+    lorieTransport transport = 0;
+    while (name && transport < LORIE_TRANSPORT_COUNT && strcmp(name, lorieTransportNames[transport]))
+        transport++;
+    if (transport == LORIE_TRANSPORT_COUNT)
+        return fprintf(stderr, "TERMUX_X11_TRANSPORT must be ndk, libbinder, art or app_process\n"), 1;
+    __android_log_print(ANDROID_LOG_INFO, "LorieNative", "Starting the X server through %s", name ? name : "app_process");
+    if (!name || transport == LORIE_TRANSPORT_APP_PROCESS)
+        return startAppProcess(argc, argv, apk);
+
+    if (!clientInfoGet(apk, false, NULL, &server.info))
+        return 1;
+    server.info.transport = transport;
+    if (!lorieTransportLoad(transport, ICmdEntryInterface_DESCRIPTOR, serverTransact))
+        return fprintf(stderr, "The %s transport cannot be loaded, TERMUX_X11_DEBUG=1 shows why\n", name), 1;
+
+    backupEnvironment();
+    ALooper_prepare(0);
+    if (!lorieStartServer(argc, argv, NULL, &host))
+        return 1;
+    for (;;)
+        ALooper_pollOnce(-1, NULL, NULL, NULL);
+}
+
 __attribute__((visibility("default"))) int lorieMain(int argc, char **argv, const char *apk) {
     const char *entryPoint = getenv("TERMUX_X11_LOADER_OVERRIDE_CMDENTRYPOINT_CLASS");
     if (!entryPoint && argc == 2 && !strcmp(argv[1], "--probe"))
         return probe(apk);
     if (entryPoint && !strcmp(entryPoint, "com.termux.x11.LoriePreferences$Receiver"))
         return preferences(argc, argv, apk);
-    return startAppProcess(argc, argv, apk);
+    return entryPoint ? startAppProcess(argc, argv, apk) : startServer(argc, argv, apk);
 }

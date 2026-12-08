@@ -366,6 +366,43 @@ extern "C" __attribute__((visibility("default"))) const void *lorieLoadInterface
     return getInterface ? getInterface() : NULL;
 }
 
+/*
+ * Re-executes the loader with the command line app_process gives the X server, "termux-x11 com.termux.x11 <arguments>",
+ * keeping argv[0] "termux-x11" for pidof; the restarted loader drops the inserted argument
+ */
+static void restartAsServer(int *argc, char ***argv) {
+    static const char restarted[] = "TERMUX_X11_LOADER_RESTARTED";
+    if (getenv(restarted)) {
+        unsetenv(restarted);
+        if (*argc > 1 && !strcmp((*argv)[1], APPLICATION_ID)) {
+            (*argv)[1] = (*argv)[0];
+            (*argv)++;
+            (*argc)--;
+        }
+        return;
+    }
+
+    char path[PATH_MAX];
+    ssize_t length = readlink("/proc/self/exe", path, sizeof(path) - 1);
+    if (length <= 0)
+        return;
+    path[length] = 0;
+    const char *name = strrchr(path, '/'), *executable = getenv("TERMUX_EXEC__PROC_SELF_EXE");
+    if (!executable || !name || strncmp(name, "/linker", 7))
+        executable = path;
+
+    const char **args = (const char**) calloc(*argc + 2, sizeof(char*));
+    if (!args)
+        return;
+    args[0] = "termux-x11";
+    args[1] = APPLICATION_ID;
+    memcpy(args + 2, *argv + 1, (*argc - 1) * sizeof(char*));
+    setenv(restarted, "1", 1);
+    execv(executable, (char**) args);
+    unsetenv(restarted);
+    free(args);
+}
+
 /* Verifies the installed APK and runs lorieMain of its libXlorie, or app_process for APKs without it; started as termux-x11-preference it changes preferences */
 int main(int argc, char **argv) {
     if (access("/system/bin/app_process", F_OK)) {
@@ -380,6 +417,8 @@ int main(int argc, char **argv) {
     const char *name = strrchr(argv[0], '/');
     if (!strcmp(name ? name + 1 : argv[0], "termux-x11-preference"))
         setenv("TERMUX_X11_LOADER_OVERRIDE_CMDENTRYPOINT_CLASS", "com.termux.x11.LoriePreferences$Receiver", 1);
+    else
+        restartAsServer(&argc, &argv);
 
     struct sigaction usr1;
     if (!sigaction(SIGUSR1, NULL, &usr1) && usr1.sa_handler == SIG_IGN)
@@ -518,13 +557,17 @@ static int amPreferences(int argc, char **argv) {
     return 0;
 }
 
-/* Saves the variable as XSTARTUP_<name>, CmdEntryPoint restores it for the X session */
-static void backup(const char *name) {
-    const char *value = getenv(name);
-    char saved[32];
-    snprintf(saved, sizeof(saved), "XSTARTUP_%s", name);
-    if (value)
-        setenv(saved, value, 1);
+/* Moves the variables the server must not get to XSTARTUP_<name>, CmdEntryPoint restores them for the X session */
+static void backupEnvironment(void) {
+    static const char *const names[] = { "LD_LIBRARY_PATH", "LD_PRELOAD", "CLASSPATH" };
+    for (size_t i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+        const char *value = getenv(names[i]);
+        char saved[32];
+        snprintf(saved, sizeof(saved), "XSTARTUP_%s", names[i]);
+        if (value)
+            setenv(saved, value, 1);
+        unsetenv(names[i]);
+    }
 }
 
 /* Starts CmdEntryPoint, or the preference receiver, the way APKs without lorieMain expect it */
@@ -545,14 +588,10 @@ static int startAppProcess(int argc, char **argv, const char *apk) {
         prefix[4] = NULL;
         prefixCount--;
     }
-    backup("LD_LIBRARY_PATH");
-    backup("LD_PRELOAD");
-    backup("CLASSPATH");
     const char **args = (const char**) calloc(prefixCount + argc, sizeof(char*));
     memcpy(args, prefix, sizeof(prefix));
     memcpy(args + prefixCount, argv + 1, (argc - 1) * sizeof(char*));
-    unsetenv("LD_LIBRARY_PATH");
-    unsetenv("LD_PRELOAD");
+    backupEnvironment();
     setenv("CLASSPATH", apk, 1);
     execv(args[0], (char**) args);
     perror("Failed to start app_process");

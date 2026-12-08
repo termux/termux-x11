@@ -7,6 +7,7 @@
 #include <jni.h>
 #include <limits.h>
 #include <link.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -14,7 +15,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/auxv.h>
+#include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -38,6 +41,9 @@ static const char packageNotInstalled[] =
         "Termux:X11 application is not found.\n"
         "You should choose latest release here: \n https://github.com/termux/termux-x11/releases/tag/nightly\n"
         "After this you should download \"termux-x11-default-release.apk\" and install it.\n";
+static const char lookupTimedOut[] =
+        "Termux:X11 application lookup did not finish in 30 seconds.\n"
+        "The system package manager did not respond, please try again.\n";
 static const char signatureMismatch[] =
         "Signature verification of target application " APPLICATION_ID " failed.\n"
         "Please, reinstall both termux-x11 package and Termux:X11 application from the same source\n";
@@ -53,6 +59,7 @@ static const char tooOld[] =
         "from 'pkg install tigervnc' is recommended instead.\n";
 
 static const char printPackagePathVariable[] = "TERMUX_X11_LOADER_PRINT_PACKAGE_PATH";
+static bool timedOut;
 
 /* Stands in for AndroidRuntime::callMain of app_process: prints "package:<APK path>" from PackageManager, like `pm path` */
 static int printPackagePath(void*, const void*, jclass, const void*) {
@@ -155,14 +162,20 @@ static char *queryPackagePath(bool preload, bool *denied) {
     }
     close(out[1]);
     size_t length = 0;
-    for (ssize_t n; length < sizeof(output) - 1 && (n = read(out[0], output + length, sizeof(output) - 1 - length)) > 0;)
+    int ready = 1;
+    struct pollfd readable = { out[0], POLLIN, 0 };
+    for (ssize_t n; length < sizeof(output) - 1 && (ready = poll(&readable, 1, 30000)) > 0
+            && (n = read(out[0], output + length, sizeof(output) - 1 - length)) > 0;)
         length += n;
+    timedOut = !ready;
     output[length] = 0;
     close(out[0]);
     int status = 0;
-    if (pid > 0)
+    if (pid > 0) {
+        kill(pid, SIGKILL);
         waitpid(pid, &status, 0);
-    *denied = !WIFEXITED(status) || WEXITSTATUS(status) == 126;
+    }
+    *denied = !timedOut && (!WIFEXITED(status) || WEXITSTATUS(status) == 126);
 
     for (char *save, *line = strtok_r(output, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
         if (!strncmp(line, "package:", 8))
@@ -173,11 +186,30 @@ static char *queryPackagePath(bool preload, bool *denied) {
 /*
  * Path of the installed APK from `pm path`; where it cannot be executed, as under proot on devices that deny reading /system/bin/sh,
  * from PackageManager in app_process with the loader preloaded. app_process is executed directly: termux-exec drops LD_PRELOAD for system executables.
+ * The answer is kept as the ~/.cache/termux-x11.apk symlink and asked again once it no longer leads to an APK under /data/app or /mnt/expand.
  */
 static char *packagePath(void) {
+    static const char name[] = "termux-x11.apk";
+    static char cached[PATH_MAX];
+    const char *home = getenv("HOME");
+    char cache[PATH_MAX];
+    snprintf(cache, sizeof(cache), "%s/.cache", home ? home : "");
+    int directory = home && (!mkdir(cache, 0700) || errno == EEXIST) ? open(cache, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+    snprintf(cache + strlen(cache), sizeof(cache) - strlen(cache), "/%s", name);
+    if (directory != -1)
+        flock(directory, LOCK_EX);
+
+    char *path = NULL;
     bool denied = false;
-    char *path = queryPackagePath(false, &denied);
-    return path || !denied ? path : queryPackagePath(true, &denied);
+    if (directory != -1 && realpath(cache, cached) && (!strncmp(cached, "/data/app/", 10) || !strncmp(cached, "/mnt/expand/", 12)))
+        path = cached;
+    else if ((path = queryPackagePath(false, &denied)) || (denied && (path = queryPackagePath(true, &denied)))) {
+        unlinkat(directory, name, 0);
+        symlinkat(path, directory, name);
+    }
+    if (directory != -1)
+        close(directory);
+    return path;
 }
 
 static bool readAt(int fd, void *buffer, size_t size, off_t offset) {
@@ -315,7 +347,7 @@ static bool verify(int fd) {
 static bool openLibrary(char **apk, void **library) {
     *library = NULL;
     if (!(*apk = packagePath())) {
-        fputs(packageNotInstalled, stderr);
+        fputs(timedOut ? lookupTimedOut : packageNotInstalled, stderr);
         return false;
     }
 

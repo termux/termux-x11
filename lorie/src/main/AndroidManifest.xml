@@ -45,6 +45,26 @@
             android:resizeableActivity="true"
             android:windowSoftInputMode="stateHidden|adjustNothing"
             android:exported="false" />
+        <!-- Explicit entry point for callers that want a tagged window without
+             bringing the singleInstance desktop activity forward. -->
+        <activity-alias
+            android:name=".TaggedWindowActivity"
+            android:targetActivity=".MainActivity$MainActivityTagged"
+            android:exported="true"
+            android:label="Termux:X11 window"
+            android:taskAffinity=""
+            android:launchMode="standard"
+            android:documentLaunchMode="always"
+            android:resizeableActivity="true"
+            android:supportsPictureInPicture="true"
+            android:configChanges="fontScale|orientation|screenSize|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|screenLayout|touchscreen|uiMode|smallestScreenSize|density"
+            android:windowSoftInputMode="stateHidden|adjustNothing">
+            <intent-filter>
+                <action android:name="com.termux.x11.action.TAGGED_WINDOW" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity-alias>
+
         <activity
             android:theme="@style/Theme.AppCompat.DayNight"
             android:excludeFromRecents="true"

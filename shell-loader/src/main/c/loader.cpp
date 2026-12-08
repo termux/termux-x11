@@ -4,13 +4,18 @@
 #include <dlfcn.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <jni.h>
 #include <limits.h>
+#include <link.h>
 #include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/auxv.h>
+#include <sys/mman.h>
+#include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -47,38 +52,132 @@ static const char tooOld[] =
         "If you cannot upgrade, the 'vncserver' command\n"
         "from 'pkg install tigervnc' is recommended instead.\n";
 
-/* Path of the installed APK from `pm path`, run with a clean linker environment and pipes as stdio */
-static char *packagePath(void) {
+static const char printPackagePathVariable[] = "TERMUX_X11_LOADER_PRINT_PACKAGE_PATH";
+
+/* Stands in for AndroidRuntime::callMain of app_process: prints "package:<APK path>" from PackageManager, like `pm path` */
+static int printPackagePath(void*, const void*, jclass, const void*) {
+    /*
+     * Effectively
+     *   System.out.println("package:" + (ActivityThread.getPackageManager().getApplicationInfo(APPLICATION_ID, 0, Process.myUid() / 100000)).sourceDir);
+     * with the flags being long since Android 13 and int before
+     */
+    auto getJNIEnv = (JNIEnv *(*)(void)) dlsym(RTLD_DEFAULT, "_ZN7android14AndroidRuntime9getJNIEnvEv");
+    JNIEnv *env = getJNIEnv ? getJNIEnv() : NULL;
+    if (!env)
+        return 1;
+    jclass activityThread = env->FindClass("android/app/ActivityThread");
+    jclass packageManagerClass = activityThread ? env->FindClass("android/content/pm/IPackageManager") : NULL;
+    jclass applicationInfo = packageManagerClass ? env->FindClass("android/content/pm/ApplicationInfo") : NULL;
+    jmethodID getPackageManager = applicationInfo
+            ? env->GetStaticMethodID(activityThread, "getPackageManager", "()Landroid/content/pm/IPackageManager;") : NULL;
+    jfieldID sourceDir = getPackageManager ? env->GetFieldID(applicationInfo, "sourceDir", "Ljava/lang/String;") : NULL;
+    jobject packageManager = sourceDir ? env->CallStaticObjectMethod(activityThread, getPackageManager) : NULL;
+    jmethodID getApplicationInfo = packageManager
+            ? env->GetMethodID(packageManagerClass, "getApplicationInfo", "(Ljava/lang/String;JI)Landroid/content/pm/ApplicationInfo;") : NULL;
+    bool longFlags = getApplicationInfo;
+    if (packageManager && !longFlags) {
+        env->ExceptionClear();
+        getApplicationInfo = env->GetMethodID(packageManagerClass, "getApplicationInfo", "(Ljava/lang/String;II)Landroid/content/pm/ApplicationInfo;");
+    }
+    jstring name = getApplicationInfo ? env->NewStringUTF(APPLICATION_ID) : NULL;
+    jint user = (jint) (getuid() / 100000);
+    jobject info = !name ? NULL : longFlags
+            ? env->CallObjectMethod(packageManager, getApplicationInfo, name, (jlong) 0, user)
+            : env->CallObjectMethod(packageManager, getApplicationInfo, name, (jint) 0, user);
+    auto path = (jstring) (info ? env->GetObjectField(info, sourceDir) : NULL);
+    const char *chars = path ? env->GetStringUTFChars(path, NULL) : NULL;
+    env->ExceptionClear();
+    if (!chars)
+        return 1;
+    printf("package:%s\n", chars);
+    fflush(stdout);
+    return 0;
+}
+
+/*
+ * In app_process started by queryPackagePath with the loader preloaded, points the GOT slot of AndroidRuntime::callMain
+ * in the RELRO of the executable at printPackagePath, so it prints the package path instead of running a Java main
+ */
+__attribute__((constructor)) static void preloadedIntoAppProcess(void) {
+    if (!getenv(printPackagePathVariable))
+        return;
+    unsetenv(printPackagePathVariable);
+    unsetenv("LD_PRELOAD");
+    void *callMain = dlsym(RTLD_DEFAULT, "_ZN7android14AndroidRuntime8callMainERKNS_7String8EP7_jclassRKNS_6VectorIS1_EE");
+    auto phdr = (const ElfW(Phdr)*) getauxval(AT_PHDR);
+    size_t count = getauxval(AT_PHNUM);
+    uintptr_t bias = 0, page = sysconf(_SC_PAGESIZE);
+    for (size_t i = 0; i < count; i++)
+        if (phdr[i].p_type == PT_PHDR)
+            bias = (uintptr_t) phdr - phdr[i].p_vaddr;
+    for (size_t i = 0; callMain && i < count; i++) {
+        if (phdr[i].p_type != PT_GNU_RELRO)
+            continue;
+        uintptr_t start = (bias + phdr[i].p_vaddr) & ~(page - 1), end = (bias + phdr[i].p_vaddr + phdr[i].p_memsz + page - 1) & ~(page - 1);
+        if (mprotect((void*) start, end - start, PROT_READ | PROT_WRITE))
+            return;
+        for (auto slot = (void**) start; slot < (void**) end; slot++)
+            if (*slot == callMain)
+                *slot = (void*) printPackagePath;
+        mprotect((void*) start, end - start, PROT_READ);
+    }
+}
+
+/*
+ * Runs `pm path`, or app_process with the loader preloaded to ask PackageManager, with a clean linker environment and
+ * only stdout read; denied tells pm or its script could not be executed or was killed by a signal, as by 32-bit proot
+ */
+static char *queryPackagePath(bool preload, bool *denied) {
     static char output[16384];
-    int in[2], out[2];
-    if (pipe2(in, O_CLOEXEC) || pipe2(out, O_CLOEXEC))
+    Dl_info self;
+    int out[2];
+    if (!dladdr((void*) queryPackagePath, &self) || !self.dli_fname || pipe2(out, O_CLOEXEC))
         return NULL;
     pid_t pid = fork();
     if (pid == 0) {
-        dup2(in[0], 0);
+        int null = open("/dev/null", O_RDWR | O_CLOEXEC);
+        dup2(null, 0);
         dup2(out[1], 1);
-        dup2(out[1], 2);
+        dup2(null, 2);
         unsetenv("LD_LIBRARY_PATH");
         unsetenv("LD_PRELOAD");
         setenv("PATH", "/system/bin:/system/xbin", 1);
-        execl("/system/bin/sh", "sh", "-c", "/system/bin/pm path " APPLICATION_ID, NULL);
-        _exit(127);
+        if (!preload)
+            execl("/system/bin/sh", "sh", "-c", "/system/bin/pm path " APPLICATION_ID, NULL);
+        else {
+            const char *args[] = { "app_process", "/", "java.lang.Object", NULL };
+            setenv("LD_PRELOAD", self.dli_fname, 1);
+            setenv(printPackagePathVariable, "1", 1);
+            syscall(__NR_execve, sizeof(void*) == 8 ? "/system/bin/app_process64" : "/system/bin/app_process32", args, environ);
+            syscall(__NR_execve, "/system/bin/app_process", args, environ);
+        }
+        _exit(126);
     }
-    close(in[0]);
-    close(in[1]);
     close(out[1]);
     size_t length = 0;
     for (ssize_t n; length < sizeof(output) - 1 && (n = read(out[0], output + length, sizeof(output) - 1 - length)) > 0;)
         length += n;
     output[length] = 0;
     close(out[0]);
+    int status = 0;
     if (pid > 0)
-        waitpid(pid, NULL, 0);
+        waitpid(pid, &status, 0);
+    *denied = !WIFEXITED(status) || WEXITSTATUS(status) == 126;
 
     for (char *save, *line = strtok_r(output, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
         if (!strncmp(line, "package:", 8))
             return line + 8;
     return NULL;
+}
+
+/*
+ * Path of the installed APK from `pm path`; where it cannot be executed, as under proot on devices that deny reading /system/bin/sh,
+ * from PackageManager in app_process with the loader preloaded. app_process is executed directly: termux-exec drops LD_PRELOAD for system executables.
+ */
+static char *packagePath(void) {
+    bool denied = false;
+    char *path = queryPackagePath(false, &denied);
+    return path || !denied ? path : queryPackagePath(true, &denied);
 }
 
 static bool readAt(int fd, void *buffer, size_t size, off_t offset) {

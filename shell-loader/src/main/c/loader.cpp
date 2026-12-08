@@ -36,13 +36,14 @@
 #define LIBRARY "lib/" ABI "/libXlorie.so"
 
 static int startAppProcess(int argc, char **argv, const char *apk);
+static int readChild(pid_t pid, int fd, char *buffer, size_t size);
 
 static const char packageNotInstalled[] =
         "Termux:X11 application is not found.\n"
         "You should choose latest release here: \n https://github.com/termux/termux-x11/releases/tag/nightly\n"
         "After this you should download \"termux-x11-default-release.apk\" and install it.\n";
 static const char lookupTimedOut[] =
-        "Termux:X11 application lookup did not finish in 30 seconds.\n"
+        "Termux:X11 application lookup did not finish in 10 seconds.\n"
         "The system package manager did not respond, please try again.\n";
 static const char signatureMismatch[] =
         "Signature verification of target application " APPLICATION_ID " failed.\n"
@@ -161,20 +162,9 @@ static char *queryPackagePath(bool preload, bool *denied) {
         _exit(126);
     }
     close(out[1]);
-    size_t length = 0;
-    int ready = 1;
-    struct pollfd readable = { out[0], POLLIN, 0 };
-    for (ssize_t n; length < sizeof(output) - 1 && (ready = poll(&readable, 1, 30000)) > 0
-            && (n = read(out[0], output + length, sizeof(output) - 1 - length)) > 0;)
-        length += n;
-    timedOut = !ready;
-    output[length] = 0;
+    int status = readChild(pid, out[0], output, sizeof(output));
     close(out[0]);
-    int status = 0;
-    if (pid > 0) {
-        kill(pid, SIGKILL);
-        waitpid(pid, &status, 0);
-    }
+    timedOut = status == -1;
     *denied = !timedOut && (!WIFEXITED(status) || WEXITSTATUS(status) == 126);
 
     for (char *save, *line = strtok_r(output, "\n", &save); line; line = strtok_r(NULL, "\n", &save))
@@ -425,6 +415,26 @@ static size_t readAll(int fd, char *buffer, size_t size) {
     return length;
 }
 
+static const char appNotResponding[] =
+        "Termux:X11 application did not respond in 10 seconds.\n"
+        "Starting it through app_process or am hung, please try again.\n";
+
+/* Reads the output of the child until it ends or stays silent for 10 s, then kills and reaps the child; returns its wait status, -1 after the timeout */
+static int readChild(pid_t pid, int fd, char *buffer, size_t size) {
+    size_t length = 0;
+    int ready = 1;
+    struct pollfd readable = { fd, POLLIN, 0 };
+    for (ssize_t n; length < size - 1 && (ready = poll(&readable, 1, 10000)) > 0 && (n = read(fd, buffer + length, size - 1 - length)) > 0;)
+        length += n;
+    buffer[length] = 0;
+    int status = 0;
+    if (pid > 0) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    return ready ? status : -1;
+}
+
 /* termux-x11-preference through `am broadcast`, for Android versions where am still reports the broadcast result */
 static int amPreferences(int argc, char **argv) {
     static char input[16384], output[1 << 16];
@@ -479,10 +489,12 @@ static int amPreferences(int argc, char **argv) {
         _exit(127);
     }
     close(out[1]);
-    readAll(out[0], output, sizeof(output));
+    int status = readChild(pid, out[0], output, sizeof(output));
     close(out[0]);
-    if (pid > 0)
-        waitpid(pid, NULL, 0);
+    if (status == -1) {
+        fputs(appNotResponding, stderr);
+        return 1;
+    }
 
     char *result = strstr(output, "result="), *data = NULL;
     int code = result ? atoi(result + 7) : -1;

@@ -427,7 +427,7 @@ static ANativeWindow *nativeWindow(Surface *surface) {
 }
 
 /*
- * Wraps the producer of a libgui view::Surface { vptr, name, graphicBufferProducer, ... } into an android::Surface:
+ * Wraps the producer of a libgui view::Surface { vptr, name, graphicBufferProducer, surfaceControlHandle (API 31+) } into an android::Surface:
  * by view::Surface::toSurface where it exists, by the android::Surface constructor before.
  */
 static sp<Surface> toSurface(void **view) {
@@ -440,7 +440,7 @@ static sp<Surface> toSurface(void **view) {
     if (object && gui.Surface_new)
         gui.Surface_new(object, producer, false);
     else if (object)
-        gui.Surface_newWithHandle(object, producer, false, sp<IBinder>());
+        gui.Surface_newWithHandle(object, producer, false, *(const sp<IBinder>*) (view + 3));
     return sp<Surface>((Surface*) object);
 }
 

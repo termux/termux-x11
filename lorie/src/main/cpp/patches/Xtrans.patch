@@ -1,7 +1,8 @@
+--- ./Xtranssock.c
 +++ ./Xtranssock.c
-@@ -233,20 +233,28 @@
-
-
+@@ -233,20 +233,28 @@ is_numeric (const char *str)
+ 
+ 
  #if defined(X11_t)
 -#define UNIX_PATH "/tmp/.X11-unix/X"
 -#define UNIX_DIR "/tmp/.X11-unix"
@@ -34,10 +35,29 @@
 +#define UNIX_PATH xtrans_unix_path_ice
 +#define UNIX_DIR xtrans_unix_dir_ice
  #endif /* ICE_t */
-
-
+ 
+ 
+@@ -1026,8 +1034,15 @@ TRANS(SocketUNIXCreateListener) (XtransConnInfo ciptr, const char *port,
+ 	sockname.sun_path[0] = '\0';
+ 	namelen = offsetof(struct sockaddr_un, sun_path) + 1 + strlen(&sockname.sun_path[1]);
+     }
+-    else
+-	unlink (sockname.sun_path);
++    else if (unlink (sockname.sun_path) != 0 && errno != ENOENT) {
++	struct stat st;
++	int err = errno;
++	if (lstat (sockname.sun_path, &st) == 0 && st.st_uid != geteuid ())
++	    prmsg (1, "Cannot remove %s owned by uid %d: %s. Remove it as that user (e.g. with su) or use another display number.\n",
++		   sockname.sun_path, (int) st.st_uid, strerror (err));
++	else
++	    prmsg (1, "Cannot remove %s: %s\n", sockname.sun_path, strerror (err));
++    }
+ 
+     if ((status = TRANS(SocketCreateListener) (ciptr,
+ 	(struct sockaddr *) &sockname, namelen, flags)) < 0)
+--- ./Xtransutil.c
 +++ ./Xtransutil.c
-@@ -478,7 +478,7 @@
+@@ -478,7 +478,7 @@ trans_mkdir(const char *path, int mode)
  	 * certain security implications. If effective user ID
  	 * is != 0: fail as we may not be able to meet them.
  	 */
@@ -46,11 +66,11 @@
  	    if (mode & 01000) {
  		prmsg(1, "mkdir: ERROR: euid != 0,"
  		      "directory %s will not be created.\n",
-@@ -553,6 +553,7 @@
+@@ -553,6 +553,7 @@ trans_mkdir(const char *path, int mode)
  		    updateMode = 1;
  		}
  	    }
 +	    updateOwner = updateMode = 0;
-
+ 
  #ifdef HAS_FCHOWN
  	    /*

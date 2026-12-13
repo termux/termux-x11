@@ -485,6 +485,8 @@ static int amPreferences(int argc, char **argv) {
     if (pid == 0) {
         dup2(out[1], 1);
         dup2(out[1], 2);
+        unsetenv("LD_LIBRARY_PATH");
+        unsetenv("LD_PRELOAD");
         execvp(args[0], (char**) args);
         _exit(127);
     }

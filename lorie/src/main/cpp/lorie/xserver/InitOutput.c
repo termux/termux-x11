@@ -37,7 +37,7 @@
 #include "glxutil.h"
 #include "glxconfigs.h"
 #include "inpututils.h"
-#include "exa.h"
+#include "exa_priv.h"
 #include "drm_fourcc.h"
 #include "opaque.h"
 
@@ -62,6 +62,8 @@ struct vblank {
 static struct present_screen_info loriePresentInfo;
 static dri3_screen_info_rec lorieDri3Info;
 static ExaDriverRec lorieExa;
+static void loriePrepareAccessReg(PixmapPtr pPix, int index, RegionPtr reg);
+static void lorieRenderInit(ScreenPtr pScreen);
 
 typedef struct {
     DamagePtr damage;
@@ -109,6 +111,7 @@ typedef struct {
     bool flipped, wasLocked, imported;
     void *locked;
     void *mem;
+    RegionRec swapped;
 } LoriePixmapPriv;
 
 #define LORIE_PIXMAP_PRIV_FROM_PIXMAP(pixmap) (pixmap ? ((LoriePixmapPriv*) exaGetPixmapDriverPrivate(pixmap)) : NULL)
@@ -821,6 +824,7 @@ static Bool lorieScreenInit(ScreenPtr pScreen, unused int argc, unused char **ar
     pvfb->SetWindowPixmap = pScreenPtr->SetWindowPixmap;
     pScreen->CloseScreen = lorieCloseScreen;
     pScreen->SetWindowPixmap = lorieSetWindowPixmap;
+    lorieRenderInit(pScreen);
 
     ShmRegisterFbFuncs(pScreen);
     miSyncShmScreenInit(pScreen);
@@ -995,6 +999,7 @@ void *lorieCreatePixmap(__unused ScreenPtr pScreen, int width, int height, __unu
     if (!priv)
         return NULL;
 
+    RegionNull(&priv->swapped);
     if (width == 0 || height == 0)
         return priv;
 
@@ -1019,6 +1024,7 @@ void lorieExaDestroyPixmap(__unused ScreenPtr pScreen, void *driverPriv) {
         lorieUnregisterBuffer(priv->buffer);
         LorieBuffer_release(priv->buffer);
     }
+    RegionUninit(&priv->swapped);
     free(priv);
 }
 
@@ -1029,7 +1035,35 @@ Bool lorieModifyPixmapHeader(PixmapPtr pPix, __unused int w, __unused int h, __u
     return FALSE;
 }
 
-Bool loriePrepareAccess(PixmapPtr pPix, int index) {
+static bool lorieHasRgbaContent(PixmapPtr pPix) {
+    LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
+    return priv && priv->buffer && LorieBuffer_description(priv->buffer)->rgbaContent;
+}
+
+typedef uint8_t lorieVec16 __attribute__((vector_size(16), aligned(4)));
+
+static void lorieSwapRedBlue(uint32_t *dst, int dstStride, const uint32_t *src, int srcStride, int w, int h) {
+#define LORIE_SWAP_RB(v) __builtin_shufflevector(v, v, 2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15)
+    for (; h > 0; h--, dst += dstStride, src += srcStride) {
+        int x = 0;
+        for (; x + 16 <= w; x += 16) {
+            lorieVec16 v[4];
+            for (int i = 0; i < 4; i++)
+                v[i] = *(const lorieVec16*) (src + x + i * 4);
+            for (int i = 0; i < 4; i++)
+                *(lorieVec16*) (dst + x + i * 4) = LORIE_SWAP_RB(v[i]);
+        }
+        for (; x + 4 <= w; x += 4) {
+            lorieVec16 v = *(const lorieVec16*) (src + x);
+            *(lorieVec16*) (dst + x) = LORIE_SWAP_RB(v);
+        }
+        for (; x < w; x++)
+            dst[x] = (src[x] & 0xff00ff00) | ((src[x] >> 16) & 0xff) | ((src[x] & 0xff) << 16);
+    }
+#undef LORIE_SWAP_RB
+}
+
+static Bool lorieMapPixmap(PixmapPtr pPix, int index) {
     LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
     if (index == EXA_PREPARE_DEST && pScreenPtr->GetScreenPixmap(pScreenPtr) == pPix)
         lorieRequestLockTake();
@@ -1044,11 +1078,10 @@ Bool loriePrepareAccess(PixmapPtr pPix, int index) {
     } else
         priv->wasLocked = TRUE;
 
-    pPix->devPrivate.ptr = priv->locked ?: priv->mem;
     return TRUE;
 }
 
-void lorieFinishAccess(PixmapPtr pPix, int index) {
+static void lorieUnmapPixmap(PixmapPtr pPix) {
     LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
 
     if (!priv->wasLocked) {
@@ -1058,10 +1091,224 @@ void lorieFinishAccess(PixmapPtr pPix, int index) {
     }
 }
 
+static void lorieSwapRegionRedBlue(PixmapPtr pPix, RegionPtr reg) {
+    LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
+    uint32_t *data = priv->locked ?: priv->mem;
+    int stride = pPix->devKind / 4, n = RegionNumRects(reg);
+    BoxPtr box = RegionRects(reg);
+    if (!data)
+        return;
+
+    for (; n > 0; n--, box++) {
+        uint32_t *p = data + box->y1 * stride + box->x1;
+        lorieSwapRedBlue(p, stride, p, stride, box->x2 - box->x1, box->y2 - box->y1);
+    }
+}
+
+Bool loriePrepareAccess(PixmapPtr pPix, int index) {
+    LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
+    if (!lorieMapPixmap(pPix, index))
+        return FALSE;
+
+    pPix->devPrivate.ptr = priv->locked ?: priv->mem;
+    return TRUE;
+}
+
+static int lorieInRender;
+static CompositeProcPtr lorieSavedComposite;
+static GlyphsProcPtr lorieSavedGlyphs;
+static TrapezoidsProcPtr lorieSavedTrapezoids;
+static TrianglesProcPtr lorieSavedTriangles;
+
+static const int lorieSwappedType[] = { [PIXMAN_TYPE_ARGB] = PIXMAN_TYPE_ABGR, [PIXMAN_TYPE_ABGR] = PIXMAN_TYPE_ARGB,
+                                        [PIXMAN_TYPE_BGRA] = PIXMAN_TYPE_RGBA, [PIXMAN_TYPE_RGBA] = PIXMAN_TYPE_BGRA };
+
+static Bool lorieIsSwappable(PicturePtr p) {
+    return p && p->pDrawable && PICT_FORMAT_BPP(p->format) == 32
+           && PICT_FORMAT_TYPE(p->format) < ARRAY_SIZE(lorieSwappedType) && lorieSwappedType[PICT_FORMAT_TYPE(p->format)];
+}
+
+static void lorieSwapSolid(PicturePtr p) {
+    PictSolidFill *s = &p->pSourcePict->solidFill;
+    CARD16 red = s->fullcolor.red;
+    s->color = (s->color & 0xff00ff00) | ((s->color >> 16) & 0xff) | ((s->color & 0xff) << 16);
+    s->fullcolor.red = s->fullcolor.blue;
+    s->fullcolor.blue = red;
+}
+
+static Bool lorieIsSolid(PicturePtr *pics, int i) {
+    for (int j = 0; j < i; j++)
+        if (pics[j] == pics[i])
+            return FALSE;
+    return pics[i] && !pics[i]->pDrawable && pics[i]->pSourcePict->type == SourcePictTypeSolidFill;
+}
+
+enum { LORIE_RENDER_NONE, LORIE_RENDER_SWAP_SOLIDS, LORIE_RENDER_SWAP_FORMATS };
+
+static int lorieRenderBegin(PicturePtr *pics, CARD32 *formats, int n, Bool foreign) {
+    int rgba = 0, other = foreign, gradients = 0;
+    for (int i = 0; i < n; i++) {
+        PicturePtr p = pics[i];
+        if (lorieIsSwappable(p))
+            lorieHasRgbaContent(exaGetDrawablePixmap(p->pDrawable)) ? rgba++ : other++;
+        else if (p && p->pDrawable && PICT_FORMAT_TYPE(p->format) != PICT_TYPE_A)
+            other++;
+        else if (p && !p->pDrawable && p->pSourcePict->type != SourcePictTypeSolidFill)
+            gradients++;
+    }
+
+    if (lorieInRender || !rgba || other)
+        return LORIE_RENDER_NONE;
+
+    lorieInRender++;
+    if (!gradients) {
+        for (int i = 0; i < n; i++)
+            if (lorieIsSolid(pics, i))
+                lorieSwapSolid(pics[i]);
+        return LORIE_RENDER_SWAP_SOLIDS;
+    }
+
+    for (int i = 0; i < n; i++) {
+        CARD32 f = formats[i] = pics[i] ? pics[i]->format : 0;
+        if (lorieIsSwappable(pics[i]))
+            pics[i]->format = PICT_FORMAT(32, lorieSwappedType[PICT_FORMAT_TYPE(f)], PICT_FORMAT_A(f), PICT_FORMAT_R(f), PICT_FORMAT_G(f), PICT_FORMAT_B(f));
+    }
+    return LORIE_RENDER_SWAP_FORMATS;
+}
+
+static void lorieRenderEnd(PicturePtr *pics, CARD32 *formats, int n, int mode) {
+    for (int i = n - 1; i >= 0; i--) {
+        if (mode == LORIE_RENDER_SWAP_SOLIDS && lorieIsSolid(pics, i))
+            lorieSwapSolid(pics[i]);
+        else if (mode == LORIE_RENDER_SWAP_FORMATS && pics[i])
+            pics[i]->format = formats[i];
+    }
+    lorieInRender--;
+}
+
+#define LORIE_RENDER(call, foreign, ...) do { \
+    PicturePtr pics[] = { __VA_ARGS__ }; \
+    CARD32 formats[ARRAY_SIZE(pics)]; \
+    int mode = lorieRenderBegin(pics, formats, ARRAY_SIZE(pics), foreign); \
+    call; \
+    if (mode != LORIE_RENDER_NONE) \
+        lorieRenderEnd(pics, formats, ARRAY_SIZE(pics), mode); \
+} while (0)
+
+static void lorieComposite(CARD8 op, PicturePtr pSrc, PicturePtr pMask, PicturePtr pDst, INT16 xSrc, INT16 ySrc,
+                           INT16 xMask, INT16 yMask, INT16 xDst, INT16 yDst, CARD16 width, CARD16 height) {
+    LORIE_RENDER(lorieSavedComposite(op, pSrc, pMask, pDst, xSrc, ySrc, xMask, yMask, xDst, yDst, width, height), FALSE, pSrc, pMask, pDst);
+}
+
+static void lorieGlyphs(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc, INT16 ySrc,
+                        int nlist, GlyphListPtr list, GlyphPtr *glyphs) {
+    Bool colorGlyphs = maskFormat && PICT_FORMAT_BPP(maskFormat->format) == 32;
+    for (int i = 0; i < nlist; i++)
+        colorGlyphs |= PICT_FORMAT_BPP(list[i].format->format) == 32;
+    LORIE_RENDER(lorieSavedGlyphs(op, pSrc, pDst, maskFormat, xSrc, ySrc, nlist, list, glyphs), colorGlyphs, pSrc, pDst);
+}
+
+static void lorieTrapezoids(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc, INT16 ySrc,
+                            int ntrap, xTrapezoid *traps) {
+    LORIE_RENDER(lorieSavedTrapezoids(op, pSrc, pDst, maskFormat, xSrc, ySrc, ntrap, traps), FALSE, pSrc, pDst);
+}
+
+static void lorieTriangles(CARD8 op, PicturePtr pSrc, PicturePtr pDst, PictFormatPtr maskFormat, INT16 xSrc, INT16 ySrc,
+                           int ntri, xTriangle *tris) {
+    LORIE_RENDER(lorieSavedTriangles(op, pSrc, pDst, maskFormat, xSrc, ySrc, ntri, tris), FALSE, pSrc, pDst);
+}
+
+static void lorieRenderInit(ScreenPtr pScreen) {
+    PictureScreenPtr ps = GetPictureScreen(pScreen);
+    ExaGetScreenPriv(pScreen)->prepare_access_reg = loriePrepareAccessReg;
+    lorieSavedComposite = ps->Composite, ps->Composite = lorieComposite;
+    lorieSavedGlyphs = ps->Glyphs, ps->Glyphs = lorieGlyphs;
+    lorieSavedTrapezoids = ps->Trapezoids, ps->Trapezoids = lorieTrapezoids;
+    lorieSavedTriangles = ps->Triangles, ps->Triangles = lorieTriangles;
+}
+
+static void loriePrepareAccessReg(PixmapPtr pPix, int index, RegionPtr reg) {
+    LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
+    BoxRec bounds = { 0, 0, pPix->drawable.width, pPix->drawable.height };
+    RegionRec todo;
+
+    if (!ExaDoPrepareAccess(pPix, index) || lorieInRender || !lorieHasRgbaContent(pPix))
+        return;
+
+    RegionInit(&todo, &bounds, 1);
+    if (reg)
+        RegionIntersect(&todo, &todo, reg);
+    RegionSubtract(&todo, &todo, &priv->swapped);
+    lorieSwapRegionRedBlue(pPix, &todo);
+    RegionUnion(&priv->swapped, &priv->swapped, &todo);
+    RegionUninit(&todo);
+}
+
+void lorieFinishAccess(PixmapPtr pPix, __unused int index) {
+    LoriePixmapPriv *priv = exaGetPixmapDriverPrivate(pPix);
+    lorieSwapRegionRedBlue(pPix, &priv->swapped);
+    RegionEmpty(&priv->swapped);
+    lorieUnmapPixmap(pPix);
+}
+
+static struct {
+    PixmapPtr src;
+    uint32_t *srcData, *dstData;
+    int srcStride, dstStride, ydir;
+    bool swap;
+} lorieCopy;
+
+static Bool loriePrepareCopy(PixmapPtr pSrc, PixmapPtr pDst, __unused int xdir, int ydir, int alu, Pixel planemask) {
+    LoriePixmapPriv *srcPriv = exaGetPixmapDriverPrivate(pSrc), *dstPriv = exaGetPixmapDriverPrivate(pDst);
+    bool srcRgba = lorieHasRgbaContent(pSrc), dstRgba = lorieHasRgbaContent(pDst);
+    if ((!srcRgba && !dstRgba) || alu != GXcopy || (planemask & FbFullMask(pDst->drawable.depth)) != FbFullMask(pDst->drawable.depth)
+        || pSrc->drawable.bitsPerPixel != 32 || pDst->drawable.bitsPerPixel != 32)
+        return FALSE;
+
+    if (!lorieMapPixmap(pDst, EXA_PREPARE_DEST))
+        return FALSE;
+    if (pSrc != pDst && !lorieMapPixmap(pSrc, EXA_PREPARE_SRC)) {
+        lorieUnmapPixmap(pDst);
+        return FALSE;
+    }
+
+    lorieCopy.src = pSrc;
+    lorieCopy.srcData = srcPriv->locked ?: srcPriv->mem;
+    lorieCopy.dstData = dstPriv->locked ?: dstPriv->mem;
+    lorieCopy.srcStride = pSrc->devKind / 4;
+    lorieCopy.dstStride = pDst->devKind / 4;
+    lorieCopy.ydir = ydir;
+    lorieCopy.swap = srcRgba != dstRgba;
+    return TRUE;
+}
+
+static void lorieCopyBox(__unused PixmapPtr pDst, int srcX, int srcY, int dstX, int dstY, int w, int h) {
+    uint32_t *src = lorieCopy.srcData + srcY * lorieCopy.srcStride + srcX;
+    uint32_t *dst = lorieCopy.dstData + dstY * lorieCopy.dstStride + dstX;
+    if (!lorieCopy.srcData || !lorieCopy.dstData)
+        return;
+
+    if (lorieCopy.swap)
+        lorieSwapRedBlue(dst, lorieCopy.dstStride, src, lorieCopy.srcStride, w, h);
+    else if (lorieCopy.ydir < 0)
+        for (int y = h - 1; y >= 0; y--)
+            memmove(dst + y * lorieCopy.dstStride, src + y * lorieCopy.srcStride, w * 4);
+    else
+        for (int y = 0; y < h; y++)
+            memmove(dst + y * lorieCopy.dstStride, src + y * lorieCopy.srcStride, w * 4);
+}
+
+static void lorieDoneCopy(PixmapPtr pDst) {
+    if (lorieCopy.src != pDst)
+        lorieUnmapPixmap(lorieCopy.src);
+    lorieUnmapPixmap(pDst);
+}
+
 static ExaDriverRec lorieExa = {
         .exa_major = EXA_VERSION_MAJOR, .exa_minor = EXA_VERSION_MINOR, .maxX = 32767, .maxY = 32767,
         .flags = EXA_OFFSCREEN_PIXMAPS | EXA_HANDLES_PIXMAPS, .pixmapPitchAlign = 32,
-        .PrepareSolid = FalseNoop, .PrepareCopy = FalseNoop, .PrepareComposite = FalseNoop,
+        .PrepareSolid = FalseNoop, .PrepareComposite = FalseNoop,
+        .PrepareCopy = loriePrepareCopy, .Copy = lorieCopyBox, .DoneCopy = lorieDoneCopy,
         .PixmapIsOffscreen = TrueNoop, .WaitMarker = VoidNoop,
         .PrepareAccess = loriePrepareAccess, .FinishAccess = lorieFinishAccess,
         .CreatePixmap2 = lorieCreatePixmap, .DestroyPixmap = lorieExaDestroyPixmap,
@@ -1104,6 +1351,7 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
 #define check(cond, msg, ...) if ((cond)) fail(msg, ##__VA_ARGS__)
     const CARD64 AHARDWAREBUFFER_SOCKET_FD = 1255;
     const CARD64 AHARDWAREBUFFER_FLIPPED_SOCKET_FD = 1256;
+    const CARD64 AHARDWAREBUFFER_SOCKET_FD_RGBA = 1257;
     const CARD64 RAW_MMAPPABLE_FD = 1274;
     AHardwareBuffer_Desc desc = {0};
     PixmapPtr pixmap = NullPixmap;
@@ -1111,6 +1359,7 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
 
     check(num_fds > 1, "DRI3: More than 1 fd");
     check(modifier != RAW_MMAPPABLE_FD && modifier != AHARDWAREBUFFER_SOCKET_FD && modifier != AHARDWAREBUFFER_FLIPPED_SOCKET_FD &&
+          modifier != AHARDWAREBUFFER_SOCKET_FD_RGBA &&
           modifier != DRM_FORMAT_MOD_INVALID && modifier != DRM_FORMAT_MOD_LINEAR, "DRI3: Modifier is not RAW_MMAPPABLE_FD or AHARDWAREBUFFER_SOCKET_FD");
 
     pixmap = screen->CreatePixmap(screen, 0, 0, depth, 0);
@@ -1129,9 +1378,13 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
         return pixmap;
     }
 
-    if (modifier == AHARDWAREBUFFER_SOCKET_FD || modifier == AHARDWAREBUFFER_FLIPPED_SOCKET_FD) {
+    if (modifier == AHARDWAREBUFFER_SOCKET_FD || modifier == AHARDWAREBUFFER_FLIPPED_SOCKET_FD || modifier == AHARDWAREBUFFER_SOCKET_FD_RGBA) {
         priv->flipped = modifier == AHARDWAREBUFFER_FLIPPED_SOCKET_FD;
         check(!(priv->buffer = lorieReceiveSocketBuffer(fds[0], &desc)), "DRI3: failed to import AHardwareBuffer");
+        if (modifier == AHARDWAREBUFFER_SOCKET_FD_RGBA) {
+            check(desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM, "DRI3: AHARDWAREBUFFER_SOCKET_FD_RGBA: AHardwareBuffer must be R8G8B8A8 or R8G8B8X8");
+            LorieBuffer_setRgbaContent(priv->buffer);
+        }
 
         screen->ModifyPixmapHeader(pixmap, width, height, 0, 0, desc.stride * 4, NULL);
         if (lorieServerDebugEnabled)

@@ -18,6 +18,9 @@ static EGLContext lorieEglContext = EGL_NO_CONTEXT;
 static EGLSurface lorieEglSurface = EGL_NO_SURFACE;
 
 struct lorieGlFunctions lorieGl;
+static PFNEGLWAITSYNCKHRPROC lorieEglWaitSync;
+static PFNEGLCLIENTWAITSYNCKHRPROC lorieEglClientWaitSync;
+static EGLSyncKHR lorieRootSync = EGL_NO_SYNC_KHR;
 
 int epoxy_gl_version(void) {
     int major = 0, minor = 0;
@@ -114,6 +117,13 @@ static Bool lorieGlLoad(EGLDisplay display) {
         return FALSE;
     }
 
+    lorieEglWaitSync = (PFNEGLWAITSYNCKHRPROC) lorieGlLookup("eglWaitSyncKHR");
+    lorieEglClientWaitSync = (PFNEGLCLIENTWAITSYNCKHRPROC) lorieGlLookup("eglClientWaitSyncKHR");
+    if (!lorieEglClientWaitSync) {
+        glog("EGL fence sync entry points are missing");
+        return FALSE;
+    }
+
     if (!lorieNativeFenceWorks(display)) {
         glog("exporting native fences does not work");
         return FALSE;
@@ -150,8 +160,27 @@ Bool lorieGlamorEglInit(void) {
     return eglMakeCurrent(lorieEglDisplay, lorieEglSurface, lorieEglSurface, lorieEglContext);
 }
 
-void lorieGlamorFinish(void) {
-    glFinish();
+void lorieGlamorPublishRootSync(void) {
+    EGLSyncKHR sync = lorieGl.eglCreateSync(lorieEglDisplay, EGL_SYNC_FENCE_KHR, NULL);
+
+    if (sync == EGL_NO_SYNC_KHR) {
+        glFinish();
+        return;
+    }
+    glFlush();
+    sync = __atomic_exchange_n(&lorieRootSync, sync, __ATOMIC_ACQ_REL);
+    if (sync != EGL_NO_SYNC_KHR)
+        lorieGl.eglDestroySync(lorieEglDisplay, sync);
+}
+
+void lorieGlamorWaitRootSync(void) {
+    EGLSyncKHR sync = __atomic_exchange_n(&lorieRootSync, EGL_NO_SYNC_KHR, __ATOMIC_ACQ_REL);
+
+    if (sync == EGL_NO_SYNC_KHR)
+        return;
+    if (!lorieEglWaitSync || lorieEglWaitSync(lorieEglDisplay, sync, 0) != EGL_TRUE)
+        lorieEglClientWaitSync(lorieEglDisplay, sync, 0, EGL_FOREVER_KHR);
+    lorieGl.eglDestroySync(lorieEglDisplay, sync);
 }
 
 static void lorieGlamorBlit(unsigned int sourceTexture, unsigned int destinationTexture, int width, int height, const void *rects, int count, int deltaX, int deltaY, int flags) {

@@ -541,6 +541,11 @@ void lorieSyncRootForGpu(uint64_t id) {
     LoriePixmapPriv* priv = LORIE_PIXMAP_PRIV_FROM_PIXMAP(root);
     const LorieBuffer_Desc* desc = priv && priv->buffer ? LorieBuffer_description(priv->buffer) : NULL;
 
+    if (pvfb->glamor) {
+        lorieGlamorWaitRootSync();
+        return;
+    }
+
     if (!desc || desc->id != id || desc->type != LORIEBUFFER_AHARDWAREBUFFER || !priv->locked)
         return;
 
@@ -577,7 +582,7 @@ static void lorieCollectDamage(void) {
         RegionPtr damage = DamageRegion(pvfb->damage);
         lorieGlamorResolve(glamor_get_pixmap_texture(pScreenPtr->devPrivate), LorieBuffer_getGLTextureId(lorieGlamorRootBuffer),
                            pvfb->root.width, pvfb->root.height, RegionRects(damage), RegionNumRects(damage), 2);
-        lorieGlamorFinish();
+        lorieGlamorPublishRootSync();
     } else if (LorieBuffer_description(priv->buffer)->type == LORIEBUFFER_FD)
         lorieMarkDamagedRows(DamageRegion(pvfb->damage));
     DamageEmpty(pvfb->damage);

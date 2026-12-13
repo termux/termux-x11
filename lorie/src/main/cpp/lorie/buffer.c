@@ -477,7 +477,13 @@ __LIBC_HIDDEN__ unsigned int LorieBuffer_getGLTextureId(LorieBuffer *buffer) {
 }
 
 __LIBC_HIDDEN__ bool LorieBuffer_isRgba(LorieBuffer *buffer) {
-    return LorieBuffer_description(buffer)->format != AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM;
+    const LorieBuffer_Desc *desc = LorieBuffer_description(buffer);
+    return desc->format != AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM && !desc->rgbaContent;
+}
+
+__LIBC_HIDDEN__ void LorieBuffer_setRgbaContent(LorieBuffer *buffer) {
+    if (buffer)
+        buffer->desc.rgbaContent = true;
 }
 
 __LIBC_HIDDEN__ void LorieBuffer_addToList(LorieBuffer* _Nullable buffer, struct xorg_list* _Nullable list) {

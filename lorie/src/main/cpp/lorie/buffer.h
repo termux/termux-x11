@@ -21,6 +21,7 @@ enum {
 typedef struct {
     int32_t width, height, stride;
     uint8_t format, type;
+    bool rgbaContent;
     uint64_t id;
     AHardwareBuffer* _Nullable buffer;
     void* _Nullable data;
@@ -203,6 +204,13 @@ unsigned int LorieBuffer_getGLTextureId(LorieBuffer* _Nullable buffer);
  * @return
  */
 bool LorieBuffer_isRgba(LorieBuffer* _Nullable buffer);
+
+/**
+ * Marks buffer as holding pixels in R, G, B, A byte order instead of the X server's B, G, R, X.
+ *
+ * @param buffer
+ */
+void LorieBuffer_setRgbaContent(LorieBuffer* _Nullable buffer);
 
 struct xorg_list;
 

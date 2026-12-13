@@ -28,6 +28,8 @@ static bool askClientInfo(const char *apk, char *output, size_t size) {
     pid_t pid = fork();
     if (pid == 0) {
         dup2(out[1], 1);
+        unsetenv("LD_LIBRARY_PATH");
+        unsetenv("LD_PRELOAD");
         setenv("CLASSPATH", apk, 1);
         execl("/system/bin/app_process", "app_process", "-Xnoimage-dex2oat", "/", ENTRY_POINT, "--client-info", NULL);
         _exit(127);

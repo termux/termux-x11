@@ -7,6 +7,8 @@
     <string name="lorie_app_name">&TERMUX_X11_APP_NAME;</string>
 
     <string name="not_connected">Not connected</string>
+    <string name="start_desktop">Start desktop</string>
+    <string name="desktop_not_running">The desktop is not running. Tap Start desktop.</string>
     <string name="no_server_signal">X server stalled</string>
     <string name="preferences_button_text">Preferences</string>
     <string name="help_button_text">Help</string>
@@ -75,10 +77,14 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="lorie_pref_invertScrolling">Invert scrolling direction</string>
     <string name="lorie_pref_invertScrolling_summary">Invert the direction of the mouse wheel and touchpad scrolling.</string>
     <string name="lorie_pref_capturedPointerSpeedFactor">Captured pointer speed factor, %</string>
+    <string name="lorie_pref_trackpadPointerSpeed">Trackpad pointer speed</string>
+    <string name="lorie_pref_trackpadPointerSpeed_summary">macOS-like free cursor: slow drags stay precise, fast flicks cross the screen.</string>
     <string name="lorie_pref_tapToMove">Enable tap-to-move for touchpads</string>
     <string name="lorie_pref_ignoreGamepadEvents">Ignore gamepad input events</string>
     <string name="lorie_pref_ignoreGamepadEvents_summary">Prevent gamepad and joystick events from being forwarded to X server</string>
     <string name="lorie_pref_zoomFollowsCursor">Pan to follow cursor while zoomed in</string>
+    <string name="lorie_pref_cursorOverlay">Use cursor overlay</string>
+    <string name="lorie_pref_cursorOverlay_summary">Experimental. Turn off to draw the cursor in the main frame (legacy behavior).</string>
 
     <string name="lorie_pref_showAdditionalKbd">Show additional keyboard</string>
     <string name="lorie_pref_showAdditionalKbd_summary">Show keyboard with additional keys.</string>

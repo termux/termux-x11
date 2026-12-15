@@ -88,7 +88,7 @@ public class LorieApp extends Application {
 
         // The parts of the notification that don't depend on preferences, built once and reused as a template.
         baseNotification = new NotificationCompat.Builder(this, channelId)
-                .setContentTitle("Termux:X11")
+                .setContentTitle("LX11")
                 .setSmallIcon(R.drawable.ic_x11_icon)
                 .setContentText(getResources().getText(R.string.lorie_notification_content_text))
                 .setOngoing(true)
@@ -152,7 +152,7 @@ public class LorieApp extends Application {
                 boolean sameConnection = binder.equals(activeService) || binder.equals(pendingConnection);
                 if (!sameConnection && ((activeService != null && activeService.isBinderAlive()) || (pendingConnection != null && pendingConnection.isBinderAlive()))) {
                     try {
-                        ICmdEntryInterface.Stub.asInterface(binder).reportFatalError("Termux:X11 already has an active X server connection.");
+                        ICmdEntryInterface.Stub.asInterface(binder).reportFatalError("LX11 already has an active X server connection.");
                     } catch (RemoteException ignored) {}
                     break;
                 }

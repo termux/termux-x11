@@ -192,8 +192,14 @@ public class LorieApp extends Application {
                 break;
             case MainActivity.ACTION_CUSTOM:
                 Log.d("ACTION_CUSTOM", "action " + intent.getStringExtra("what"));
-                if (activity != null)
-                    activity.mInputHandler.extractUserActionFromPreferences(activity.prefs, intent.getStringExtra("what")).accept(0, true);
+                if (activity != null) {
+                    // Actions broadcast by TouchInputHandler already carry their
+                    // resolved preference value; executing it directly avoids
+                    // re-resolving it here and rebroadcasting the same intent.
+                    String resolved = intent.getStringExtra(TouchInputHandler.EXTRA_RESOLVED_ACTION);
+                    if (resolved == null || !activity.mInputHandler.executeResolvedAction(resolved))
+                        activity.mInputHandler.extractUserActionFromPreferences(activity.prefs, intent.getStringExtra("what")).accept(0, true);
+                }
                 break;
         }
 

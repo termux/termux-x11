@@ -54,6 +54,8 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
@@ -73,6 +75,7 @@ import androidx.viewpager.widget.ViewPager;
 import com.termux.x11.extrakeys.ExtraKeysInfo;
 import com.termux.x11.input.InputEventSender;
 import com.termux.x11.input.InputStub;
+import com.termux.x11.LatencyTracker;
 import com.termux.x11.input.TouchInputHandler;
 import com.termux.x11.utils.ImeHeightProvider;
 import com.termux.x11.utils.KeyInterceptor;
@@ -97,6 +100,13 @@ public class MainActivity extends AppCompatActivity {
 
     public static Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable connectRetry = this::tryConnect;
+    // Bounded reconnect (from NativeDesk): the server may still be starting
+    // when the activity opens. Retry with backoff a limited number of times,
+    // then show a start button instead of spinning forever.
+    private static final int MAX_CONNECT_FAILURES = 8;
+    private int connectFailures = 0;
+    private boolean connectStopped = false;
+    private long connectBackoffMs = 250L;
     FrameLayout frm;
     TouchInputHandler mInputHandler;
     protected ICmdEntryInterface service = null;
@@ -112,10 +122,13 @@ public class MainActivity extends AppCompatActivity {
     private Rect orientationDeniedAt = null;
     private String screenIdleTimeoutArmedMode = null; // numeric screenIdleTimeout mode the pending idle check reflects, or null if none pending
     private final Runnable screenIdleTimeoutCheck = this::checkScreenIdleTimeout;
-    private static final long SERVER_WATCHDOG_INTERVAL_MS = 200, SERVER_HEARTBEAT_TIMEOUT_MS = 3000;
+    private static final long SERVER_WATCHDOG_INTERVAL_MS = 1000, SERVER_HEARTBEAT_TIMEOUT_MS = 3000;
     private final Runnable serverWatchdog = this::checkServerHeartbeat;
     @Keep private long lastServerHeartbeat;
     private boolean surfacePending;
+    private long lastRenderedFrames = -1;
+    private long lastNativeCursorNanos = -1;
+    private OnBackInvokedCallback backCallback;
     private long lastServerWatchdogRun;
     /** Aspect ratios outside of the range the device is configured with are rejected by the system. */
     private static final float MIN_PIP_ASPECT_RATIO = getSystemDimenFloat("config_pictureInPictureMinAspectRatio", 1.f / 2.39f);
@@ -320,6 +333,10 @@ public class MainActivity extends AppCompatActivity {
         oldFullscreen = prefs.fullscreen.get();
         oldHideCutout = prefs.hideCutout.get();
 
+        // Must be set before LorieView is inflated, because the view decides
+        // whether to create the separate cursor SurfaceView.
+        CmdEntryPoint.setCursorOverlayEnabled(prefs.cursorOverlay.get());
+
         requestWindowFeature(Window.FEATURE_NO_TITLE);
         setContentView(R.layout.main_activity);
         applyWindowSettings();
@@ -347,8 +364,12 @@ public class MainActivity extends AppCompatActivity {
         lorieParent.setOnTouchListener((v, e) -> {
             // Avoid batched MotionEvent objects and reduce potential latency.
             // For reference: https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/advanced-stylus-features#rendering.
-            if (e.getAction() == MotionEvent.ACTION_DOWN)
+            if (e.getActionMasked() == MotionEvent.ACTION_DOWN) {
                 lorieParent.requestUnbufferedDispatch(e);
+                LatencyTracker.onInput(System.nanoTime());
+            } else if (e.getActionMasked() == MotionEvent.ACTION_MOVE) {
+                LatencyTracker.onInput(System.nanoTime());
+            }
 
             return mInputHandler.handleTouchEvent(lorieParent, lorieView, e);
         });
@@ -386,6 +407,7 @@ public class MainActivity extends AppCompatActivity {
         });
 
         ImeHeightProvider.assistActivity(this);
+        registerBackCallback();
 
         IBinder pendingConnection = app.pendingConnections.remove(tag);
         if (pendingConnection != null)
@@ -421,6 +443,11 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        if (SDK_INT >= VERSION_CODES.TIRAMISU && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+            backCallback = null;
+        }
+        handler.removeCallbacks(connectRetry);
         handler.removeCallbacks(screenIdleTimeoutCheck);
         handler.removeCallbacks(serverWatchdog);
         if (mInputHandler != null)
@@ -761,12 +788,23 @@ public class MainActivity extends AppCompatActivity {
 
     boolean tryConnect() {
         if (getLorieView().connected()) {
-            handler.removeCallbacks(connectRetry);
+            resetConnectRetry();
             return false;
         }
+        if (connectStopped) return false;
 
         if (service == null) {
-            boolean sent = getLorieView().requestConnection();
+            boolean requested;
+            try {
+                requested = getLorieView().requestConnection();
+            } catch (Throwable throwable) {
+                Log.e("MainActivity", "Could not request the X11 connection", throwable);
+                requested = false;
+            }
+            if (!requested) {
+                connectFailed();
+                return false;
+            }
             scheduleConnect();
             return true;
         }
@@ -776,25 +814,74 @@ public class MainActivity extends AppCompatActivity {
             if (fd != null) {
                 Log.v("MainActivity", "Extracting X connection socket.");
                 getLorieView().connect(fd.detachFd());
+                resetConnectRetry();
                 clientConnectedStateChanged();
                 getLorieView().sendSurface();
                 finishStartupDraw();
                 getLorieView().triggerCallback();
                 getLorieView().reloadPreferences(prefs);
-            } else
-                scheduleConnect();
+            } else {
+                connectFailed();
+            }
         } catch (Exception e) {
             Log.e("MainActivity", "Something went wrong while we were establishing connection", e);
             service = null;
-
-            scheduleConnect();
+            connectFailed();
         }
         return false;
     }
 
-    void scheduleConnect() {
+    private void connectFailed() {
+        connectFailures++;
+        if (connectFailures >= MAX_CONNECT_FAILURES) {
+            connectStopped = true;
+            handler.removeCallbacks(connectRetry);
+            runOnUiThread(this::showStartDesktop);
+            return;
+        }
+        scheduleConnect();
+    }
+
+    private void resetConnectRetry() {
+        connectFailures = 0;
+        connectStopped = false;
+        connectBackoffMs = 250L;
         handler.removeCallbacks(connectRetry);
-        handler.postDelayed(connectRetry, 250);
+        runOnUiThread(() -> {
+            View button = findViewById(R.id.start_desktop_button);
+            if (button != null) button.setVisibility(View.GONE);
+        });
+    }
+
+    private void showStartDesktop() {
+        View text = findViewById(R.id.textView);
+        if (text instanceof android.widget.TextView)
+            ((android.widget.TextView) text).setText(R.string.desktop_not_running);
+        View button = findViewById(R.id.start_desktop_button);
+        if (button != null) {
+            button.setVisibility(View.VISIBLE);
+            button.setOnClickListener(v -> requestDesktopStart());
+        }
+    }
+
+    /** Explicit user action: retry connecting to the X server. */
+    private void requestDesktopStart() {
+        connectFailures = 0;
+        connectStopped = false;
+        connectBackoffMs = 250L;
+        View button = findViewById(R.id.start_desktop_button);
+        if (button != null) button.setVisibility(View.GONE);
+        View text = findViewById(R.id.textView);
+        if (text instanceof android.widget.TextView)
+            ((android.widget.TextView) text).setText(R.string.not_connected);
+        scheduleConnect();
+    }
+
+    void scheduleConnect() {
+        if (connectStopped) return;
+        handler.removeCallbacks(connectRetry);
+        handler.postDelayed(connectRetry, connectBackoffMs);
+        connectBackoffMs = Math.min(connectBackoffMs * 2, 2_000L);
     }
 
     void onPreferencesChanged(String key) {
@@ -820,6 +907,7 @@ public class MainActivity extends AppCompatActivity {
 
         mInputHandler.reloadPreferences(prefs);
         lorieView.reloadPreferences(prefs);
+        CmdEntryPoint.setCursorOverlayEnabled(prefs.cursorOverlay.get());
 
         if (mExtraKeys != null)
             mExtraKeys.reload();
@@ -862,6 +950,12 @@ public class MainActivity extends AppCompatActivity {
 
         lastServerHeartbeat = lastServerWatchdogRun = SystemClock.uptimeMillis();
         handler.postDelayed(serverWatchdog, SERVER_WATCHDOG_INTERVAL_MS);
+        if (!getLorieView().connected()) {
+            connectFailures = 0;
+            connectStopped = false;
+            connectBackoffMs = 250L;
+            tryConnect();
+        }
     }
 
     private boolean serverStalled() {
@@ -869,6 +963,18 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void checkServerHeartbeat() {
+        long[] latency = new long[4];
+        if (getLorieView().getLatencyStats(latency)) {
+            if (latency[0] != lastRenderedFrames) {
+                lastRenderedFrames = latency[0];
+                LatencyTracker.onFrameCommit(latency[1]);
+            }
+            if (latency[2] != lastNativeCursorNanos) {
+                lastNativeCursorNanos = latency[2];
+                LatencyTracker.onNativeCursor(latency[2]);
+            }
+            LatencyTracker.setCursorOverlay(latency[3] != 0);
+        }
         long now = SystemClock.uptimeMillis();
         // A late run means this thread was stalled, so queued heartbeats have not been read yet.
         if (now - lastServerWatchdogRun > SERVER_HEARTBEAT_TIMEOUT_MS / 2)
@@ -892,6 +998,7 @@ public class MainActivity extends AppCompatActivity {
 
         getLorieView().setKeyboardVisible(false);
 
+        handler.removeCallbacks(connectRetry);
         handler.removeCallbacks(serverWatchdog);
         findViewById(R.id.no_server_signal).setVisibility(View.GONE);
         orientationListener.disable();
@@ -1053,9 +1160,6 @@ public class MainActivity extends AppCompatActivity {
         super.onConfigurationChanged(newConfig);
         if (redirected)
             return;
-
-        if (newConfig.orientation != orientation)
-            getLorieView().setKeyboardVisible(false);
 
         if (newConfig.densityDpi != densityDpi)
             orientationDeniedAt = null;
@@ -1221,8 +1325,21 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
+    private void registerBackCallback() {
+        if (SDK_INT < VERSION_CODES.TIRAMISU)
+            return;
+        backCallback = () -> handleBackAction();
+        getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+    }
+
+    private boolean handleBackAction() {
+        return mInputHandler != null && mInputHandler.handleBackButton();
+    }
+
     @Override
     public void onBackPressed() {
+        handleBackAction();
     }
 
     private static float getSystemDimenFloat(String name, float fallback) {

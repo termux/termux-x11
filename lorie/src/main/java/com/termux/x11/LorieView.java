@@ -304,9 +304,16 @@ public class LorieView extends FrameLayout implements InputStub {
     private final HoleSurfaceView pictureView = new HoleSurfaceView(getContext());
     private final HoleSurfaceView cursorView = new HoleSurfaceView(getContext());
     private final boolean cursorOverlay;
+    private float overlayScaleTarget = 1.f;
+    private float overlayScaleCurrent = 1.f;
     private final int[] cursorState = new int[6];
     private final Choreographer.FrameCallback cursorPlacer = new Choreographer.FrameCallback() {
         @Override public void doFrame(long frameTimeNanos) {
+            if (overlayScaleCurrent != overlayScaleTarget) {
+                overlayScaleCurrent += (overlayScaleTarget - overlayScaleCurrent) * 0.25f;
+                if (Math.abs(overlayScaleTarget - overlayScaleCurrent) < 0.01f)
+                    overlayScaleCurrent = overlayScaleTarget;
+            }
             placeCursor();
             Choreographer.getInstance().postFrameCallback(this);
         }
@@ -406,21 +413,34 @@ public class LorieView extends FrameLayout implements InputStub {
         updateViewport();
     }
 
+    /** Sets the effective cursor scale target (manual preference x shake enlargement). */
+    public void setCursorScale(float scale) {
+        if (cursorOverlay) {
+            overlayScaleTarget = scale;
+        } else {
+            try {
+                CmdEntryPoint.setCursorScale(scale);
+            } catch (Throwable ignored) {
+            }
+        }
+    }
+
     private void placeCursor() {
         if (!cursorOverlay || mNativeContext == 0 || inputSourceWidth <= 0.f || inputSourceHeight <= 0.f || !getCursorState(mNativeContext, cursorState))
             return;
 
         float scaleX = inputViewport.width() / inputSourceWidth, scaleY = inputViewport.height() / inputSourceHeight;
-        int w = Math.max(32, (Math.round(cursorState[4] * scaleX) + 31) / 32 * 32);
-        int h = Math.max(32, (Math.round(cursorState[5] * scaleY) + 31) / 32 * 32);
+        float s = overlayScaleCurrent;
+        int w = Math.max(32, (Math.round(cursorState[4] * scaleX * s) + 31) / 32 * 32);
+        int h = Math.max(32, (Math.round(cursorState[5] * scaleY * s) + 31) / 32 * 32);
         ViewGroup.LayoutParams params = cursorView.getLayoutParams();
         if (params.width != w || params.height != h) {
             params.width = w;
             params.height = h;
             cursorView.setLayoutParams(params);
         }
-        cursorView.setTranslationX(Math.round(inputViewport.left + (cursorState[0] - cursorState[2] - inputSourceLeft) * scaleX));
-        cursorView.setTranslationY(Math.round(inputViewport.top + (cursorState[1] - cursorState[3] - inputSourceTop) * scaleY));
+        cursorView.setTranslationX(Math.round(inputViewport.left + (cursorState[0] - cursorState[2] * s - inputSourceLeft) * scaleX));
+        cursorView.setTranslationY(Math.round(inputViewport.top + (cursorState[1] - cursorState[3] * s - inputSourceTop) * scaleY));
     }
 
     public void triggerCallback() {

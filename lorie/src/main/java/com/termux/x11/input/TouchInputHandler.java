@@ -106,6 +106,25 @@ public class TouchInputHandler {
     private final float[] mappedPoint = new float[2];
     private final float[] matrixValues = new float[9];
     private final TrackpadMotion mTrackpadMotion = new TrackpadMotion();
+    private final Handler mShakeHandler = new Handler(Looper.getMainLooper());
+    private float mManualCursorScale = 1.f;
+    private float mShakeScaleTarget = 1.f;
+    private final Runnable mShakeReset = () -> {
+        mShakeScaleTarget = 1.f;
+        applyCursorScale();
+    };
+
+    private void onCursorShake() {
+        mShakeScaleTarget = 2.8f;
+        applyCursorScale();
+        mShakeHandler.removeCallbacks(mShakeReset);
+        mShakeHandler.postDelayed(mShakeReset, 1000L);
+    }
+
+    private void applyCursorScale() {
+        float effective = mManualCursorScale * (mInjector.shakeToEnlargeCursor ? mShakeScaleTarget : 1.f);
+        mActivity.getLorieView().setCursorScale(effective);
+    }
 
     private final BiConsumer<Integer, Boolean> noAction = (key, down) -> {};
     private BiConsumer<Integer, Boolean> swipeUpAction = noAction, swipeDownAction = noAction,
@@ -264,6 +283,7 @@ public class TouchInputHandler {
     }
 
     public void onDestroy() {
+        mShakeHandler.removeCallbacks(mShakeReset);
         ((InputManager) mActivity.getSystemService(Context.INPUT_SERVICE)).unregisterInputDeviceListener(mInputDeviceListener);
         if (mTouchpadHandler != null)
             mTouchpadHandler.onDestroy();
@@ -488,6 +508,10 @@ public class TouchInputHandler {
                 !"native".equals(p.displayResolutionMode.get());
         mInjector.capturedPointerSpeedFactor = ((float) p.capturedPointerSpeedFactor.get())/100;
         mInjector.trackpadPointerSpeed = p.trackpadPointerSpeed.get();
+        mInjector.shakeToEnlargeCursor = p.shakeToEnlargeCursor.get();
+        mInjector.setShakeListener(this::onCursorShake);
+        mManualCursorScale = p.cursorScale.get() / 100.f;
+        applyCursorScale();
         mInjector.dexMetaKeyCapture = p.dexMetaKeyCapture.get();
         mInjector.stylusIsMouse = p.stylusIsMouse.get();
         mInjector.stylusButtonContactModifierMode = p.stylusButtonContactModifierMode.get();

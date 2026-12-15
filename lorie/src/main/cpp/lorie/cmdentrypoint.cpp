@@ -54,6 +54,12 @@ extern "C" void lorieGetLatencyStats(int64_t* frames, int64_t* frameNanos, int64
     *cursorNanos = renderer.lastCursorNanos;
     *overlay = renderer.cursorControl != nullptr;
 }
+
+extern "C" void lorieSetCursorScale(float scale) {
+    if (scale < 0.25f) scale = 0.25f;
+    if (scale > 6.f) scale = 6.f;
+    renderer.cursorScaleTarget = scale;
+}
 static JavaVM* vm = nullptr;
 static JNIEnv* serverEnv = nullptr;
 static jobject thiz = nullptr;
@@ -735,6 +741,7 @@ void registerCmdEntryPointNatives(JNIEnv *env) {
             {"cursorWindowChanged", "(Landroid/view/Surface;)V", (void *) &cursorWindowChanged},
             {"isCursorOverlayEnabled", "()Z", (void *) +[]() -> jboolean { return lorieCursorOverlayEnabled(); }},
             {"setCursorOverlayEnabled", "(Z)V", (void *) +[](JNIEnv*, jclass, jboolean enabled) { lorieSetCursorOverlayEnabled(enabled); }},
+            {"setCursorScale", "(F)V", (void *) +[](JNIEnv*, jclass, jfloat scale) { lorieSetCursorScale(scale); }},
             {"getLogcatOutput", "()Landroid/os/ParcelFileDescriptor;", (void *) &getLogcatOutput},
             {"reportFatalError", "(Ljava/lang/String;)V", (void *) &reportFatalError},
             {"connected", "()Z", (void *) +[]() -> jboolean { return conn_fd != -1; }}, // @CriticalNative

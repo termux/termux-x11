@@ -207,6 +207,7 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
     public native void cursorWindowChanged(Surface surface);
     public static native boolean isCursorOverlayEnabled();
     public static native void setCursorOverlayEnabled(boolean enabled);
+    public static native void setCursorScale(float scale);
     public native ParcelFileDescriptor getXConnection();
     public native ParcelFileDescriptor getLogcatOutput();
     public native void reportFatalError(String message);

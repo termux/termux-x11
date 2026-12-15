@@ -796,18 +796,31 @@ void Renderer::uploadCursorTexture() {
     pthread_mutex_unlock(&cursor.lock);
 }
 
+bool Renderer::cursorScaleAnimating() const {
+    return fabsf(cursorScaleTarget - cursorScale) > 0.01f;
+}
+
 void Renderer::drawCursorGl(float displayWidth, float displayHeight, float sourceLeft, float sourceTop, float cursorX, float cursorY) {
+    // Ease the current scale toward the target (shake-to-enlarge / manual
+    // preference) so the cursor grows and shrinks smoothly over a few frames.
+    float target = cursorScaleTarget;
+    cursorScale += (target - cursorScale) * 0.25f;
+    if (fabsf(target - cursorScale) < 0.01f)
+        cursorScale = target;
+
     if (!cursor.visible || !shared->cursor.width || !shared->cursor.height)
         return;
 
-    float x = 2.f * (cursorX - sourceLeft - (float) shared->cursor.xhot) / displayWidth - 1.f;
-    float y = 2.f * (cursorY - sourceTop - (float) shared->cursor.yhot) / displayHeight - 1.f;
-    float w = 2.f * (float) shared->cursor.width / displayWidth;
-    float h = 2.f * (float) shared->cursor.height / displayHeight;
+    float s = cursorScale;
+    float x = 2.f * (cursorX - sourceLeft - (float) shared->cursor.xhot * s) / displayWidth - 1.f;
+    float y = 2.f * (cursorY - sourceTop - (float) shared->cursor.yhot * s) / displayHeight - 1.f;
+    float w = 2.f * (float) shared->cursor.width * s / displayWidth;
+    float h = 2.f * (float) shared->cursor.height * s / displayHeight;
     glEnable(GL_BLEND);
     glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
     drawRegion(cursorTexture, x, y, x + w, y + h, 0.f, 0.f, 1.f, 1.f, false);
     glDisable(GL_BLEND);
+    lastCursorNanos = nowNanos();
 }
 
 void Renderer::updateCursor() {
@@ -1117,6 +1130,10 @@ bool Renderer::shouldWait(bool *waitingForBuffers) {
 
     if (drawRequested || cursor.moved || cursor.updated)
         // X server reported drawing or cursor changes, no need to wait.
+        return false;
+
+    if (cursorScaleAnimating())
+        // Cursor scale is animating (e.g. shake-to-enlarge); keep frames coming.
         return false;
 
     // Probably spurious wake, no changes we can work with.

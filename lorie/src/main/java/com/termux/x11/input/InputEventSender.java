@@ -49,6 +49,13 @@ public final class InputEventSender {
     public boolean scaleTouchpad = false;
     public float capturedPointerSpeedFactor = 1.2f;
     public int trackpadPointerSpeed = 120;
+    public boolean shakeToEnlargeCursor = true;
+    private final ShakeDetector mShakeDetector = new ShakeDetector();
+    private int mPressedButtons = 0;
+
+    public void setShakeListener(ShakeDetector.Listener listener) {
+        mShakeDetector.setListener(listener);
+    }
     public boolean dexMetaKeyCapture = false;
     public boolean pauseKeyInterceptingWithEsc = false;
     public boolean stylusIsMouse = false;
@@ -136,6 +143,8 @@ public final class InputEventSender {
         if (!buttons.contains(button)) 
             return;
         flushPendingRelease();
+        if (button != BUTTON_UNDEFINED)
+            mPressedButtons++;
         mInjector.sendMouseEvent(0, 0, button, true, relative);
     }
 
@@ -143,6 +152,8 @@ public final class InputEventSender {
         if (!buttons.contains(button))
             return;
         flushPendingRelease();
+        if (button != BUTTON_UNDEFINED && mPressedButtons > 0)
+            mPressedButtons--;
         mInjector.sendMouseEvent(0, 0, button, false, relative);
     }
 
@@ -150,9 +161,13 @@ public final class InputEventSender {
         if (!buttons.contains(button))
             return;
         flushPendingRelease();
+        if (button != BUTTON_UNDEFINED)
+            mPressedButtons++;
         mInjector.sendMouseEvent(0, 0, button, true, relative);
         pendingRelease = () -> {
             pendingRelease = null;
+            if (button != BUTTON_UNDEFINED && mPressedButtons > 0)
+                mPressedButtons--;
             mInjector.sendMouseEvent(0, 0, button, false, relative);
         };
         handler.postDelayed(pendingRelease, CLICK_RELEASE_DELAY_MS);
@@ -167,6 +182,14 @@ public final class InputEventSender {
 
     public void sendCursorMove(float x, float y, boolean relative) {
         flushPendingRelease();
+        // Shake-to-enlarge (macOS-style): feed the final deltas/points that
+        // reach X, unless a button is held (dragging must never trigger it).
+        if (shakeToEnlargeCursor && mPressedButtons == 0) {
+            if (relative)
+                mShakeDetector.feed(x, y, System.nanoTime());
+            else
+                mShakeDetector.feedAbsolute(x, y, System.nanoTime());
+        }
         mInjector.sendMouseEvent(x, y, BUTTON_UNDEFINED, false, relative);
     }
 

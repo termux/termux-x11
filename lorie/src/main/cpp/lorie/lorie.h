@@ -251,8 +251,13 @@ struct lorie_shared_server_state {
 
 bool lorieCursorOverlayEnabled();
 void lorieSetCursorOverlayEnabled(bool enabled);
+void lorieSetCursorScale(float scale);
 
 struct Renderer : lorie_renderer_state {
+    // Shake-to-enlarge / manual cursor scale: target is written from JNI,
+    // current is animated toward it on the render thread.
+    volatile float cursorScaleTarget = 1.f;
+    float cursorScale = 1.f;
     EGLDisplay egl_display = EGL_NO_DISPLAY;
     EGLContext ctx = EGL_NO_CONTEXT;
     EGLSurface defaultSfc = EGL_NO_SURFACE, sfc = EGL_NO_SURFACE;
@@ -339,6 +344,7 @@ struct Renderer : lorie_renderer_state {
     bool drawCursorImage(int w, int h);
     void uploadCursorTexture();
     void drawCursorGl(float displayWidth, float displayHeight, float sourceLeft, float sourceTop, float cursorX, float cursorY);
+    bool cursorScaleAnimating() const;
     void updateCursor();
     void computePan(float cursorX, float cursorY, float sourceWidth, float sourceHeight, float* left, float* top) const;
     bool cursorNeedsRedraw() const;

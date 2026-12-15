@@ -23,6 +23,8 @@
 #include <android/log.h>
 #include <media/NdkImageReader.h>
 #include <cmath>
+#include <cstdlib>
+#include <ctime>
 #include <cstring>
 #include <sys/syscall.h>
 #include <linux/futex.h>
@@ -38,6 +40,31 @@ __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const stru
 #define loge(...) __android_log_print(ANDROID_LOG_ERROR, "gles-renderer", __VA_ARGS__)
 
 static constexpr EGLTimeKHR FENCE_TIMEOUT_NANOS = 100000000;
+
+// The cursor overlay added in upstream PR #1085 is independent of the GL
+// frame and can stall on some devices. Keep the legacy GL-drawn cursor as the
+// default; TERMUX_X11_CURSOR_OVERLAY=1 (legacy alias NATIVEDESK_CURSOR_OVERLAY=1)
+// is the A/B switch for the overlay.
+static bool gCursorOverlayEnabled = false;
+
+bool lorieCursorOverlayEnabled() {
+    const char* env = getenv("TERMUX_X11_CURSOR_OVERLAY");
+    if (!env || !*env)
+        env = getenv("NATIVEDESK_CURSOR_OVERLAY");
+    if (env && *env)
+        return strcmp(env, "0") != 0;
+    return gCursorOverlayEnabled;
+}
+
+void lorieSetCursorOverlayEnabled(bool enabled) {
+    gCursorOverlayEnabled = enabled;
+}
+
+static int64_t nowNanos() {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t) ts.tv_sec * 1000000000LL + ts.tv_nsec;
+}
 
 static void waitForFence(EGLDisplay egl_display, EGLSync fence, EGLint flags) {
     if (eglClientWaitSyncKHR(egl_display, fence, flags, FENCE_TIMEOUT_NANOS) == EGL_TIMEOUT_EXPIRED_KHR)
@@ -673,11 +700,15 @@ void Renderer::refreshCursorOutput() {
     cursorSurface = pendingCursorSurface;
     pendingCursorWindow = nullptr;
     pendingCursorSurface = nullptr;
-    if (cursorWindow) {
+    if (cursorWindow && lorieCursorOverlayEnabled()) {
         if (__builtin_available(android 29, *))
             cursorControl = ASurfaceControl_createFromWindow(cursorWindow, "cursor");
         if (!cursorControl)
             cursorQueue.create(cursorWindow);
+    } else if (cursorWindow) {
+        // Legacy GL cursor: the Java side still hands us a surface, but the
+        // cursor is drawn into the main frame instead of a separate layer.
+        releaseWinAndSurface(&cursorWindow, &cursorSurface, nullptr);
     }
 
     cursorSurfaceChanged = false;
@@ -752,8 +783,40 @@ bool Renderer::drawCursorImage(int w, int h) {
     return texture != 0;
 }
 
+void Renderer::uploadCursorTexture() {
+    if (!cursor.updated)
+        return;
+
+    pthread_mutex_lock(&cursor.lock);
+    cursor.updated = false;
+    if (shared->cursor.width && shared->cursor.height) {
+        bindTexture(cursorTexture);
+        glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, (GLsizei) shared->cursor.width, (GLsizei) shared->cursor.height, 0, GL_RGBA, GL_UNSIGNED_BYTE, cursor.bits);
+    }
+    pthread_mutex_unlock(&cursor.lock);
+}
+
+void Renderer::drawCursorGl(float displayWidth, float displayHeight, float sourceLeft, float sourceTop, float cursorX, float cursorY) {
+    if (!cursor.visible || !shared->cursor.width || !shared->cursor.height)
+        return;
+
+    float x = 2.f * (cursorX - sourceLeft - (float) shared->cursor.xhot) / displayWidth - 1.f;
+    float y = 2.f * (cursorY - sourceTop - (float) shared->cursor.yhot) / displayHeight - 1.f;
+    float w = 2.f * (float) shared->cursor.width / displayWidth;
+    float h = 2.f * (float) shared->cursor.height / displayHeight;
+    glEnable(GL_BLEND);
+    glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+    drawRegion(cursorTexture, x, y, x + w, y + h, 0.f, 0.f, 1.f, 1.f, false);
+    glDisable(GL_BLEND);
+}
+
 void Renderer::updateCursor() {
     cursor.moved = FALSE;
+    if (!lorieCursorOverlayEnabled()) {
+        uploadCursorTexture();
+        cursor.updated = FALSE;
+        return;
+    }
     if (!cursorControl && !cursorQueue) {
         cursor.updated = FALSE;
         return;
@@ -780,6 +843,7 @@ void Renderer::updateCursor() {
     }
     drawnCursorW = w;
     drawnCursorH = h;
+    lastCursorNanos = nowNanos();
 }
 
 static void lockServerState(struct lorie_renderer_state *state) {
@@ -810,18 +874,29 @@ void Renderer::computePan(float cursorX, float cursorY, float sourceWidth, float
     // Cursor tracking while zoomed in is opt-out; a vertical shrink caused by the keyboard
     // hiding the bottom (rather than by zoom) always tracks the cursor regardless of that.
     bool trackCursor = followCursorPan || zoomPercent == 100;
+    // NativeDesk: while the soft keyboard hides the bottom of the picture
+    // (hiddenBottom > 0), the display must follow the cursor into the area
+    // above the keyboard even when zoomed in with zoomFollowsCursor off.
+    // Previously only the zoom == 100 case tracked there, so with zoom and
+    // the preference off the cursor stayed hidden under the keyboard.
+    bool trackCursorY = trackCursor || hiddenBottom > 0;
 
     // The buffer can be a few pixels narrower than the screen because of the mode granularity,
     // so panning horizontally only makes sense when zoomed in.
     *left = zoomPercent > 100 && trackCursor
             ? panToCursor(panSourceLeft, cursorX, sourceWidth, (float) expectedW)
             : (zoomPercent > 100 ? panSourceLeft : 0.f);
-    *top = sourceHeight < (float) expectedH && trackCursor
+    *top = sourceHeight < (float) expectedH && trackCursorY
            ? panToCursor(panSourceTop, cursorY, sourceHeight, (float) expectedH)
            : (sourceHeight < (float) expectedH ? panSourceTop : 0.f);
 }
 
 bool Renderer::cursorNeedsRedraw() const {
+    // The legacy cursor lives in the GL frame, so any cursor movement needs a
+    // frame. The overlay cursor only needs one when panning changed.
+    if (!lorieCursorOverlayEnabled())
+        return true;
+
     float left, top;
     if (drawnSourceWidth <= 0.f || drawnSourceHeight <= 0.f)
         return true;
@@ -921,7 +996,8 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     }
 
     // snapshot, cursor.x/y is updated lock-free
-    computePan((float) shared->cursor.x, (float) shared->cursor.y, sourceWidth, sourceHeight, &panSourceLeft, &panSourceTop);
+    float cursorX = (float) shared->cursor.x, cursorY = (float) shared->cursor.y;
+    computePan(cursorX, cursorY, sourceWidth, sourceHeight, &panSourceLeft, &panSourceTop);
     drawnSourceWidth = sourceWidth;
     drawnSourceHeight = sourceHeight;
     drawnScaleX = (float) renderViewportW / logicalSourceWidth;
@@ -953,6 +1029,11 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
                (sourceLeft + sourceWidth) / (float) desc->width * xfactor,
                (sourceTop + sourceHeight) / (float) desc->height,
                LorieBuffer_isRgba(buffer));
+    if (!lorieCursorOverlayEnabled()) {
+        uploadCursorTexture();
+        drawCursorGl(sourceWidth, sourceHeight, sourceLeft, sourceTop, cursorX, cursorY);
+        cursor.moved = FALSE;
+    }
     // glTexSubImage2D reads the pixels before it returns, so an fd-backed root is free for the X server
     // right after the upload and there is nothing to wait for. Other buffers are read by the GPU directly.
     fence = desc->type == LORIEBUFFER_FD ? EGL_NO_SYNC_KHR : eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
@@ -960,12 +1041,14 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
 
     // Wait until root window drawing is finished before giving control back to X server
     if (fence != EGL_NO_SYNC_KHR)
-        waitForFence(egl_display, fence, 0);
+        waitForFence(egl_display, fence, EGL_SYNC_FLUSH_COMMANDS_BIT_KHR);
     waitForNextFrame = true;
     pthread_mutex_unlock(&lock);
 
     if (eglSwapBuffers(egl_display, sfc) != EGL_TRUE)
         printEglError("Failed to swap buffers", __LINE__);
+    else
+        lastFrameNanos = nowNanos();
 
     // Perform a little drawing operation to make sure the next buffer is ready on the next invocation of drawing
     glEnable(GL_SCISSOR_TEST);

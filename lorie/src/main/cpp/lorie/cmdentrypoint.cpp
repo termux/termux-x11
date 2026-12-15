@@ -47,6 +47,13 @@ char *xtrans_unix_path_x11 = nullptr;
 char *xtrans_unix_dir_x11 = nullptr;
 
 static Renderer renderer;
+
+extern "C" void lorieGetLatencyStats(int64_t* frames, int64_t* frameNanos, int64_t* cursorNanos, int* overlay) {
+    *frames = renderer.renderedFrames;
+    *frameNanos = renderer.lastFrameNanos;
+    *cursorNanos = renderer.lastCursorNanos;
+    *overlay = renderer.cursorControl != nullptr;
+}
 static JavaVM* vm = nullptr;
 static JNIEnv* serverEnv = nullptr;
 static jobject thiz = nullptr;
@@ -368,7 +375,7 @@ void handleLorieEvents(int fd, __unused int ready, __unused void *ignored) {
                 lorieSetCursorVisible(TRUE);
                 switch(e.mouse.detail) {
                     case 0: // BUTTON_UNDEFINED
-                        flags = (e.mouse.relative) ? POINTER_RELATIVE | POINTER_ACCELERATE : POINTER_ABSOLUTE | POINTER_SCREEN | POINTER_NORAW;
+                        flags = (e.mouse.relative) ? POINTER_RELATIVE : POINTER_ABSOLUTE | POINTER_SCREEN | POINTER_NORAW;
                         if (!e.mouse.relative) {
                             e.mouse.x = max(0, min(e.mouse.x, pScreenPtr->width));
                             e.mouse.y = max(0, min(e.mouse.y, pScreenPtr->height));
@@ -726,6 +733,8 @@ void registerCmdEntryPointNatives(JNIEnv *env) {
             {"getXConnection", "()Landroid/os/ParcelFileDescriptor;", (void *) &getXConnection},
             {"windowChanged", "(Landroid/view/Surface;)V", (void *) &windowChanged},
             {"cursorWindowChanged", "(Landroid/view/Surface;)V", (void *) &cursorWindowChanged},
+            {"isCursorOverlayEnabled", "()Z", (void *) +[]() -> jboolean { return lorieCursorOverlayEnabled(); }},
+            {"setCursorOverlayEnabled", "(Z)V", (void *) +[](JNIEnv*, jclass, jboolean enabled) { lorieSetCursorOverlayEnabled(enabled); }},
             {"getLogcatOutput", "()Landroid/os/ParcelFileDescriptor;", (void *) &getLogcatOutput},
             {"reportFatalError", "(Ljava/lang/String;)V", (void *) &reportFatalError},
             {"connected", "()Z", (void *) +[]() -> jboolean { return conn_fd != -1; }}, // @CriticalNative

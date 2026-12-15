@@ -50,6 +50,7 @@ void lorieSendShownChanged(void);
 void lorieSetCursorVisible(Bool visible);
 void lorieSendSyncReply(uint32_t serial);
 void lorieSendHeartbeat(void);
+void lorieGetLatencyStats(int64_t* frames, int64_t* frameNanos, int64_t* cursorNanos, int* overlay);
 
 typedef struct {
     uint16_t code; // Linux key code that does not fit into X keycode range.
@@ -199,6 +200,9 @@ struct lorie_renderer_state {
 
     /* Needed to show FPS counter in logcat */
     volatile int renderedFrames;
+    /* CLOCK_MONOTONIC timestamps for the latency instrumentation. */
+    volatile int64_t lastFrameNanos;
+    volatile int64_t lastCursorNanos;
 
     struct {
         // We should not allow updating cursor content the same time renderer draws it.
@@ -244,6 +248,9 @@ struct lorie_shared_server_state {
 #include <android/surface_control.h>
 #include "list.h"
 #include "utils.h"
+
+bool lorieCursorOverlayEnabled();
+void lorieSetCursorOverlayEnabled(bool enabled);
 
 struct Renderer : lorie_renderer_state {
     EGLDisplay egl_display = EGL_NO_DISPLAY;
@@ -330,6 +337,8 @@ struct Renderer : lorie_renderer_state {
     void* nextCursorBuffer(int w, int h);
     GLuint cursorTargetTexture(void* buffer);
     bool drawCursorImage(int w, int h);
+    void uploadCursorTexture();
+    void drawCursorGl(float displayWidth, float displayHeight, float sourceLeft, float sourceTop, float cursorX, float cursorY);
     void updateCursor();
     void computePan(float cursorX, float cursorY, float sourceWidth, float sourceHeight, float* left, float* top) const;
     bool cursorNeedsRedraw() const;

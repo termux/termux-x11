@@ -394,7 +394,7 @@ extern char* __progname;
 JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __unused void *reserved) {
     JNIEnv* env;
 
-    if (!strcmp(__progname, "com.termux.x11")) {
+    if (!strcmp(__progname, APPLICATION_ID)) {
         // Redirects stderr to logcat.
         pthread_create([]{ static pthread_t t; return &t; }(), nullptr, +[](__unused void* cookie) -> void* {
             FILE *fp;
@@ -565,6 +565,14 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __unused void *reserved) {
             }},
             {"markUserActivity", "()V", (void *) +[](__unused JNIEnv* env, __unused jclass clazz) {
                 lastInputTimestampMs = nowMs();
+            }},
+            {"getLatencyStats", "(J[J)Z", (void *) +[](JNIEnv *env, __unused jobject thiz, __unused jlong ptr, jlongArray out) -> jboolean {
+                jlong values[4] = {0, 0, 0, 0};
+                int overlay = 0;
+                lorieGetLatencyStats(&values[0], &values[1], &values[2], &overlay);
+                values[3] = overlay;
+                env->SetLongArrayRegion(out, 0, 4, values);
+                return true;
             }},
             {"getCursorState", "(J[I)Z", (void *) +[](JNIEnv *env, __unused jobject thiz, jlong ptr, jintArray out) -> jboolean {
                 auto* r = (LorieViewResources*) ptr;

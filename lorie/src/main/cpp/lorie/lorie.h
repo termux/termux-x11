@@ -51,6 +51,7 @@ void lorieSetCursorVisible(Bool visible);
 void lorieSendSyncReply(uint32_t serial);
 void lorieSendHeartbeat(void);
 void lorieGetLatencyStats(int64_t* frames, int64_t* frameNanos, int64_t* cursorNanos, int* overlay);
+void lorieSetCursorScale(float scale);
 
 typedef struct {
     uint16_t code; // Linux key code that does not fit into X keycode range.
@@ -251,7 +252,6 @@ struct lorie_shared_server_state {
 
 bool lorieCursorOverlayEnabled();
 void lorieSetCursorOverlayEnabled(bool enabled);
-void lorieSetCursorScale(float scale);
 
 struct Renderer : lorie_renderer_state {
     // Shake-to-enlarge / manual cursor scale: target is written from JNI,

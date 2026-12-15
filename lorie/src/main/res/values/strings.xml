@@ -85,6 +85,13 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="lorie_pref_zoomFollowsCursor">Pan to follow cursor while zoomed in</string>
     <string name="lorie_pref_cursorOverlay">Use cursor overlay</string>
     <string name="lorie_pref_cursorOverlay_summary">Experimental. Turn off to draw the cursor in the main frame (legacy behavior).</string>
+    <string name="lorie_pref_displayServer">Display server</string>
+    <string name="lorie_pref_displayServer_summary">Wayland runs a nested labwc compositor on X11. Restart the display after changing.</string>
+    <string name="lorie_pref_cursorScale">Cursor size, %</string>
+    <string name="lorie_pref_cursorScale_summary">Base cursor size. Shake the pointer to enlarge it temporarily.</string>
+    <string name="lorie_pref_shakeToEnlargeCursor">Shake pointer to enlarge cursor</string>
+    <string name="lorie_pref_shakeToEnlargeCursor_summary">Like macOS: jiggle the pointer back and forth to make it big and easy to find.</string>
+    <string name="wayland_compositor_missing">Wayland compositor not found. Run: pkg install labwc</string>
 
     <string name="lorie_pref_showAdditionalKbd">Show additional keyboard</string>
     <string name="lorie_pref_showAdditionalKbd_summary">Show keyboard with additional keys.</string>

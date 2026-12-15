@@ -82,6 +82,7 @@ import com.termux.x11.utils.KeyInterceptor;
 import com.termux.x11.utils.TermuxX11ExtraKeys;
 import com.termux.x11.utils.X11ToolbarViewPager;
 
+import java.io.File;
 import java.lang.ref.WeakReference;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -129,6 +130,8 @@ public class MainActivity extends AppCompatActivity {
     private long lastRenderedFrames = -1;
     private long lastNativeCursorNanos = -1;
     private OnBackInvokedCallback backCallback;
+    private Process waylandProcess;
+    private boolean waylandSessionLaunched;
     private long lastServerWatchdogRun;
     /** Aspect ratios outside of the range the device is configured with are rejected by the system. */
     private static final float MIN_PIP_ASPECT_RATIO = getSystemDimenFloat("config_pictureInPictureMinAspectRatio", 1.f / 2.39f);
@@ -443,6 +446,7 @@ public class MainActivity extends AppCompatActivity {
 
     @Override
     protected void onDestroy() {
+        stopWaylandSession();
         if (SDK_INT >= VERSION_CODES.TIRAMISU && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
             backCallback = null;
@@ -908,6 +912,7 @@ public class MainActivity extends AppCompatActivity {
         mInputHandler.reloadPreferences(prefs);
         lorieView.reloadPreferences(prefs);
         CmdEntryPoint.setCursorOverlayEnabled(prefs.cursorOverlay.get());
+        reconcileWaylandSession();
 
         if (mExtraKeys != null)
             mExtraKeys.reload();
@@ -1410,6 +1415,91 @@ public class MainActivity extends AppCompatActivity {
     }
 
     @SuppressWarnings("SameParameterValue")
+
+    // --- Wayland (nested compositor) session -----------------------------------
+    // Display-server preference: "x11" (direct Xlorie, default) or "wayland".
+    // Wayland mode starts a wlroots compositor (labwc preferred) as a client
+    // of this X server (WLR_BACKENDS=x11) and hands Wayland clients its socket
+    // via ~/.lx11-wayland.env. Rendering still goes through libXlorie, so this
+    // is a nested compositor, not a native Wayland display server (Termux
+    // Launcher's embedded display is X11-only for the same reason).
+    private String termuxPrefix() {
+        String prefix = System.getenv("PREFIX");
+        if (prefix != null && !prefix.isEmpty())
+            return prefix;
+        // /data/data/com.termux.x11/files -> /data/data/com.termux/files/usr
+        return new File(getFilesDir().getParentFile().getParentFile(), "com.termux/files/usr").getAbsolutePath();
+    }
+
+    private void reconcileWaylandSession() {
+        if (prefs == null || getLorieView() == null)
+            return;
+        boolean want = "wayland".equals(prefs.displayServer.get()) && getLorieView().connected();
+        if (want && !waylandSessionLaunched)
+            startWaylandSession();
+        else if (!want && waylandSessionLaunched)
+            stopWaylandSession();
+    }
+
+    private void startWaylandSession() {
+        waylandSessionLaunched = true;
+        String prefix = termuxPrefix();
+        File bin = new File(prefix, "bin");
+        boolean hasCompositor = new File(bin, "labwc").exists()
+                || new File(bin, "weston").exists()
+                || new File(bin, "phoc").exists();
+        if (!hasCompositor) {
+            Toast.makeText(this, R.string.wayland_compositor_missing, Toast.LENGTH_LONG).show();
+            Log.e("LX11", "Wayland mode: no compositor found (labwc/weston/phoc), run: pkg install labwc");
+            waylandSessionLaunched = false;
+            return;
+        }
+        String runtime = System.getenv("XDG_RUNTIME_DIR");
+        if (runtime == null || runtime.isEmpty())
+            runtime = prefix + "/tmp";
+        String home = prefix.endsWith("/files/usr")
+                ? prefix.substring(0, prefix.length() - "/files/usr".length()) + "/files/home"
+                : System.getenv("HOME");
+        String script =
+                "export DISPLAY=:0\n"
+                + "export XDG_RUNTIME_DIR=" + runtime + "\n"
+                + "mkdir -p \"$XDG_RUNTIME_DIR\" && chmod 700 \"$XDG_RUNTIME_DIR\" 2>/dev/null\n"
+                + "[ -f \"$HOME/.config/termux-launcher/x11-gpu.env\" ] && . \"$HOME/.config/termux-launcher/x11-gpu.env\" 2>/dev/null\n"
+                + "if [ -n \"$GALLIUM_DRIVER\" ] && [ ! -e \"$PREFIX/tmp/.virgl_test\" ] && command -v virgl_test_server_android >/dev/null 2>&1; then setsid virgl_test_server_android >/dev/null 2>&1 & fi\n"
+                + "export WLR_BACKENDS=x11 WAYLAND_DISPLAY=wayland-0\n"
+                + "mkdir -p \"$HOME/.local/state\"\n"
+                + "printf 'export WAYLAND_DISPLAY=%s\\nexport XDG_RUNTIME_DIR=%s\\n' \"$WAYLAND_DISPLAY\" \"$XDG_RUNTIME_DIR\" > \"$HOME/.lx11-wayland.env\"\n"
+                + "LOG=\"$HOME/.local/state/lx11-wayland.log\"\n"
+                + "if command -v labwc >/dev/null 2>&1; then echo starting labwc >>\"$LOG\"; exec labwc\n"
+                + "elif command -v weston >/dev/null 2>&1; then echo starting weston >>\"$LOG\"; exec weston --backend=x11\n"
+                + "elif command -v phoc >/dev/null 2>&1; then echo starting phoc >>\"$LOG\"; exec phoc\n"
+                + "else echo no Wayland compositor found >>\"$LOG\"; exit 127; fi\n";
+        try {
+            ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", script);
+            pb.environment().put("DISPLAY", ":0");
+            pb.environment().put("PREFIX", prefix);
+            if (home != null)
+                pb.environment().put("HOME", home);
+            pb.environment().put("XDG_RUNTIME_DIR", runtime);
+            pb.redirectErrorStream(true);
+            pb.redirectOutput(new File(getFilesDir(), "lx11-wayland.log"));
+            waylandProcess = pb.start();
+            Log.i("LX11", "Wayland session starter launched");
+        } catch (Exception e) {
+            Log.e("LX11", "Could not start Wayland session", e);
+            waylandSessionLaunched = false;
+            waylandProcess = null;
+        }
+    }
+
+    private void stopWaylandSession() {
+        waylandSessionLaunched = false;
+        if (waylandProcess != null) {
+            waylandProcess.destroy();
+            waylandProcess = null;
+        }
+    }
+
     void clientConnectedStateChanged() {
         runOnUiThread(()-> {
             boolean connected = getLorieView().connected();
@@ -1439,6 +1529,7 @@ public class MainActivity extends AppCompatActivity {
                 getLorieView().setPointerIcon(PointerIcon.getSystemIcon(this, PointerIcon.TYPE_NULL));
 
             applyWindowSettings();
+            reconcileWaylandSession();
         });
     }
 

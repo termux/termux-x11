@@ -11,6 +11,7 @@
     </PreferenceScreen>
     <PreferenceScreen app:key="output">
         <ListPreference app:key="displayResolutionMode" app:defaultValue="native" app:entries="@array/displayResolutionVariants" app:entryValues="@array/displayResolutionVariants"  />
+        <ListPreference app:key="displayServer" app:defaultValue="x11" app:entries="@array/displayServerVariants" app:entryValues="@array/displayServerValues" app:title="@string/lorie_pref_displayServer" app:summary="@string/lorie_pref_displayServer_summary" />
         <SeekBarPreference app:key="displayScale" app:defaultValue="100" app:min="30" android:max="300" app:seekBarIncrement="10" app:showSeekBarValue="true" app:updatesContinuously="true" />
         <ListPreference app:key="displayResolutionExact" app:defaultValue="1280x1024" app:entries="@array/displayResolution" app:entryValues="@array/displayResolution" tools:ignore="DuplicateSpeakableTextCheck" />
         <EditTextPreference app:key="displayResolutionCustom" app:defaultValue="1280x1024" app:useSimpleSummaryProvider="true" />
@@ -36,6 +37,8 @@
         <SeekBarPreference app:key="capturedPointerSpeedFactor" app:defaultValue="100" app:min="1" android:max="300" app:seekBarIncrement="1" app:showSeekBarValue="true" app:updatesContinuously="true" />
         <SeekBarPreference app:key="trackpadPointerSpeed" app:defaultValue="120" app:min="50" android:max="300" app:seekBarIncrement="5" app:showSeekBarValue="true" app:updatesContinuously="true" app:title="@string/lorie_pref_trackpadPointerSpeed" app:summary="@string/lorie_pref_trackpadPointerSpeed_summary" />
         <SwitchPreferenceCompat app:key="cursorOverlay" app:defaultValue="true" app:title="@string/lorie_pref_cursorOverlay" app:summary="@string/lorie_pref_cursorOverlay_summary" />
+        <SeekBarPreference app:key="cursorScale" app:defaultValue="100" app:min="50" android:max="300" app:seekBarIncrement="10" app:showSeekBarValue="true" app:updatesContinuously="true" app:title="@string/lorie_pref_cursorScale" app:summary="@string/lorie_pref_cursorScale_summary" />
+        <SwitchPreferenceCompat app:key="shakeToEnlargeCursor" app:defaultValue="true" app:title="@string/lorie_pref_shakeToEnlargeCursor" app:summary="@string/lorie_pref_shakeToEnlargeCursor_summary" />
         <SwitchPreferenceCompat app:key="invertScrolling" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="ignoreGamepadEvents" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="zoomFollowsCursor" app:defaultValue="true" />

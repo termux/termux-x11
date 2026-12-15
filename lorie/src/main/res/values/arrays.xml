@@ -113,4 +113,12 @@
         <item>left</item>
         <item>right</item>
     </string-array>
+    <string-array name="displayServerVariants">
+        <item>X11 (direct)</item>
+        <item>Wayland (nested labwc)</item>
+    </string-array>
+    <string-array name="displayServerValues">
+        <item>x11</item>
+        <item>wayland</item>
+    </string-array>
 </resources>

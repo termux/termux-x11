@@ -27,12 +27,6 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Rational;
 import android.view.Choreographer;
-import android.view.KeyEvent;
-import android.view.Display;
-import android.view.Surface;
-import android.view.SurfaceHolder;
-import android.view.SurfaceView;
-import android.view.ViewGroup;
 import android.view.WindowInsets;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CursorAnchorInfo;
@@ -40,6 +34,12 @@ import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputConnection;
 import android.view.inputmethod.InputMethodManager;
 import android.view.inputmethod.SurroundingText;
+import android.view.KeyEvent;
+import android.view.Display;
+import android.view.Surface;
+import android.view.SurfaceHolder;
+import android.view.SurfaceView;
+import android.view.ViewGroup;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
@@ -73,7 +73,6 @@ public class LorieView extends FrameLayout implements InputStub {
     private long mNativeContext;
     private boolean clipboardSyncEnabled = false;
     private boolean hardwareKbdScancodesWorkaround = false;
-    private final InputMethodManager mIMM = (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
     private final MainActivity activity = MainActivity.findActivity(getContext());
     private Callback mCallback;
     private final Point p = new Point();
@@ -86,25 +85,24 @@ public class LorieView extends FrameLayout implements InputStub {
     private float inputSourceLeft = 0.f, inputSourceTop = 0.f;
     private float inputSourceWidth = 0.f, inputSourceHeight = 0.f;
     private boolean dimensionsFrozen = false;
-    boolean commitedText = false;
+    private final InputMethodManager mIMM = (InputMethodManager) getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
+    private boolean committedText = false;
+    private boolean keyboardRequested = false;
     private final InputConnection mConnection = new BaseInputConnection(this, false) {
         private CharSequence currentComposingText = null;
 
-        // We can not inspect X windows and get currently edited text
-        // or even check if currently focused element in window is editable.
+        // There is no way to inspect the focused X11 widget or its editable text,
+        // so composition and cursor updates are emulated on top of key/text events.
         @Override public Editable getEditable() {
             return null;
         }
-        // Keeps track of nested begin/end batch edit to ensure this connection always has a
-        // balanced impact on its associated TextView.
-        // A negative value means that this connection has been finished by the InputMethodManager.
-        private int mBatchEditNesting = 0;
-        @Override
-        public boolean beginBatchEdit() {
+
+        private int batchEditNesting = 0;
+        @Override public boolean beginBatchEdit() {
             synchronized (this) {
-                if (mBatchEditNesting >= 0) {
-                    mBatchEditNesting++;
-                    if (mBatchEditNesting == 1) {
+                if (batchEditNesting >= 0) {
+                    batchEditNesting++;
+                    if (batchEditNesting == 1) {
                         resetCursorPosition = false;
                         requestedPos = -1;
                     }
@@ -114,28 +112,23 @@ public class LorieView extends FrameLayout implements InputStub {
             return false;
         }
 
-        @Override
-        public boolean endBatchEdit() {
+        @Override public boolean endBatchEdit() {
             synchronized (this) {
-                if (mBatchEditNesting > 0) {
-                    // When the connection is reset by the InputMethodManager and reportFinish
-                    // is called, some endBatchEdit calls may still be asynchronously received from the
-                    // IME. Do not take these into account, thus ensuring that this IC's final
-                    // contribution to mTextView's nested batch edit count is zero.
-                    mBatchEditNesting--;
-                    if (mBatchEditNesting == 0) {
+                if (batchEditNesting > 0) {
+                    batchEditNesting--;
+                    if (batchEditNesting == 0) {
                         sendCursorPosition();
                         requestedPos = -1;
                     }
-                    return mBatchEditNesting > 0;
+                    return batchEditNesting > 0;
                 }
             }
             return false;
         }
 
-        // Needed to trace current fake cursor position.
         int currentPos = 1, requestedPos;
         boolean resetCursorPosition;
+
         void sendCursorPosition() {
             if (resetCursorPosition) {
                 mIMM.updateSelection(LorieView.this, -1, -1, -1, -1);
@@ -144,12 +137,8 @@ public class LorieView extends FrameLayout implements InputStub {
             mIMM.updateSelection(LorieView.this, currentPos, currentPos, -1, -1);
         }
 
-        // Needed to send arrow keys with IME's cursor control feature
-        // Also gboard's word suggestions behave weird if there is no whitespace before cursor
-        // and it always tries to remove whitespace after word so we put there ASCII letter.
-        // Gboard stops suggesting words if it sees period after cursor.
-        // Also in the case of whitespace it tries to remove it with `deleteSurroundingText`
-        // so we can not use it here.
+        // Gboard needs some surrounding text to offer suggestions; the fake space
+        // keeps cursor control working without deleting real X11 whitespace.
         @Override public CharSequence getTextBeforeCursor(int length, int flags) { return " "; }
         @Override public CharSequence getTextAfterCursor(int length, int flags) { return " "; }
         @Override public boolean setComposingRegion(int start, int end) { return true; }
@@ -158,13 +147,12 @@ public class LorieView extends FrameLayout implements InputStub {
         public SurroundingText getSurroundingText(int beforeLength, int afterLength, int flags) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S)
                 return new SurroundingText(beforeLength == 0 || afterLength == 0 ? " " : "  ", 1, 1, -1);
-            else
-                return null;
+            return null;
         }
 
-        void sendKey(int k) {
-            LorieView.this.sendKeyEvent(0, k, true);
-            LorieView.this.sendKeyEvent(0, k, false);
+        void sendKey(int keyCode) {
+            LorieView.this.sendKeyEvent(0, keyCode, true);
+            LorieView.this.sendKeyEvent(0, keyCode, false);
         }
 
         void sendKeysWithoutCtrlAlt(Runnable keys) {
@@ -176,31 +164,22 @@ public class LorieView extends FrameLayout implements InputStub {
 
         @Override public boolean deleteSurroundingText(int beforeLength, int afterLength) {
             if (requestedPos != -1 && requestedPos > currentPos && beforeLength > 0) {
-                // sometimes gboard sees following whitespace and wants to remove it.
-                // but we do not want to send backspace key events
-                // because the whitespace is fake, it is required for cursor control
                 requestedPos -= beforeLength;
                 return true;
             }
-
-            if (beforeLength == 1 && mBatchEditNesting > 0) {
-                // in the case if this code was called between beginBatchEdit and endBatchEdit
-                // most likely it was triggered by backspace key.
-                // In the case of physical backspace we should cancel pending physical release
+            if (beforeLength == 1 && batchEditNesting > 0)
                 keyReleaseHandler.removeMessages(KeyEvent.KEYCODE_DEL);
-            }
 
             sendKeysWithoutCtrlAlt(() -> {
-                for (int i=0; i<beforeLength; i++)
+                for (int i = 0; i < beforeLength; i++)
                     sendKey(KeyEvent.KEYCODE_DEL);
-                for (int i=0; i<afterLength; i++)
+                for (int i = 0; i < afterLength; i++)
                     sendKey(KeyEvent.KEYCODE_FORWARD_DEL);
             });
 
             currentPos -= beforeLength;
             if (currentPos <= 1)
                 resetCursorPosition = true;
-
             return true;
         }
 
@@ -208,17 +187,12 @@ public class LorieView extends FrameLayout implements InputStub {
             return deleteSurroundingText(beforeLength, afterLength);
         }
 
-        /**
-         * X server itself does not provide any way to compose text.
-         * But we can simply send text we want and erase it in the case if user does not need it.
-         *
-         * @noinspection SameReturnValue*/
         boolean replaceText(CharSequence newText, boolean reuse) {
             int oldLen = currentComposingText != null ? currentComposingText.length() : 0;
             int newLen = newText != null ? newText.length() : 0;
             if (oldLen > 0 && newLen > 0 && (currentComposingText.toString().startsWith(newText.toString())
                     || newText.toString().startsWith(currentComposingText.toString()))) {
-                for (int i=0; i < oldLen - newLen; i++)
+                for (int i = 0; i < oldLen - newLen; i++)
                     sendKey(KeyEvent.KEYCODE_DEL);
                 if (newLen > oldLen)
                     sendTextEvent(newText.subSequence(oldLen, newLen).toString().getBytes(UTF_8));
@@ -230,31 +204,25 @@ public class LorieView extends FrameLayout implements InputStub {
             }
 
             currentComposingText = reuse ? newText : null;
-
             if (activity.useTermuxEKBarBehaviour && activity.mExtraKeys != null)
                 activity.mExtraKeys.unsetSpecialKeys();
-            commitedText = true;
+            committedText = true;
             return true;
         }
 
-        public boolean setSelection(int start, int end) {
-            // Samsung keyboard moves cursor by sending DPAD directional key events.
-            // Gboard invokes `setSelection`. We should handle both ways.
-            if (mBatchEditNesting == 0) { // outside of batchedit so most likely cursor control
+        @Override public boolean setSelection(int start, int end) {
+            if (batchEditNesting == 0) {
                 if (start == end) {
                     if (start < 1)
                         sendKeysWithoutCtrlAlt(() -> sendKey(KeyEvent.KEYCODE_DPAD_LEFT));
                     else if (start > 1)
                         sendKeysWithoutCtrlAlt(() -> sendKey(KeyEvent.KEYCODE_DPAD_RIGHT));
                 }
-
                 mIMM.updateSelection(LorieView.this, -1, -1, -1, -1);
                 mIMM.updateSelection(LorieView.this, 1, 1, -1, -1);
                 currentPos = 1;
-            } else if (mBatchEditNesting > 0){
-                // Most likely gboard following whitespace and wants to remove it
-                if (start == end && start > currentPos)
-                    requestedPos = start;
+            } else if (start == end && start > currentPos) {
+                requestedPos = start;
             }
             return true;
         }
@@ -263,33 +231,26 @@ public class LorieView extends FrameLayout implements InputStub {
             return replaceText(text, true);
         }
 
-        @Override
-        public boolean commitText(CharSequence text, int newPos) {
+        @Override public boolean commitText(CharSequence text, int newPos) {
             if (newPos > 0)
                 currentPos = Math.max(1, newPos - 1 + currentPos + text.length());
             else
                 resetCursorPosition = true;
-            if (mBatchEditNesting == 0)
-                // beginBatchEdit was not called so it will not be reported otherwise
+            if (batchEditNesting == 0)
                 sendCursorPosition();
-
             return replaceText(text, false);
         }
 
-        @Override
-        public boolean finishComposingText() {
-            // We do not implement real composing, so no need to finish it.
+        @Override public boolean finishComposingText() {
             currentComposingText = null;
             return true;
         }
 
-        @Override
-        public boolean sendKeyEvent(KeyEvent event) {
+        @Override public boolean sendKeyEvent(KeyEvent event) {
             return LorieView.this.dispatchKeyEvent(event);
         }
 
-        @Override
-        public boolean requestCursorUpdates(int cursorUpdateMode) {
+        @Override public boolean requestCursorUpdates(int cursorUpdateMode) {
             mIMM.updateCursorAnchorInfo(LorieView.this, new CursorAnchorInfo.Builder()
                     .setComposingText(-1, null)
                     .setSelectionRange(currentPos, currentPos)
@@ -297,11 +258,11 @@ public class LorieView extends FrameLayout implements InputStub {
             return true;
         }
 
-        @Override
-        public boolean requestCursorUpdates(int cursorUpdateMode, int cursorUpdateFilter) {
+        @Override public boolean requestCursorUpdates(int cursorUpdateMode, int cursorUpdateFilter) {
             return requestCursorUpdates(cursorUpdateMode);
         }
     };
+
     @SuppressLint({"MissingSuperCall", "ViewConstructor"})
     private static class HoleSurfaceView extends SurfaceView {
         private final Rect hole = new Rect();
@@ -342,6 +303,7 @@ public class LorieView extends FrameLayout implements InputStub {
 
     private final HoleSurfaceView pictureView = new HoleSurfaceView(getContext());
     private final HoleSurfaceView cursorView = new HoleSurfaceView(getContext());
+    private final boolean cursorOverlay;
     private final int[] cursorState = new int[6];
     private final Choreographer.FrameCallback cursorPlacer = new Choreographer.FrameCallback() {
         @Override public void doFrame(long frameTimeNanos) {
@@ -382,11 +344,21 @@ public class LorieView extends FrameLayout implements InputStub {
 
     {
         pictureView.getHolder().addCallback(mSurfaceCallback);
-        cursorView.getHolder().addCallback(mCursorSurfaceCallback);
-        cursorView.getHolder().setFormat(PixelFormat.TRANSLUCENT);
-        cursorView.setZOrderMediaOverlay(true);
+        boolean overlay;
+        try {
+            overlay = CmdEntryPoint.isCursorOverlayEnabled();
+        } catch (Throwable ignored) {
+            overlay = false;
+        }
+        cursorOverlay = overlay;
+        if (cursorOverlay) {
+            cursorView.getHolder().addCallback(mCursorSurfaceCallback);
+            cursorView.getHolder().setFormat(PixelFormat.TRANSLUCENT);
+            cursorView.setZOrderMediaOverlay(true);
+        }
         addView(pictureView, new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT));
-        addView(cursorView, new LayoutParams(32, 32));
+        if (cursorOverlay)
+            addView(cursorView, new LayoutParams(32, 32));
         clipboard = (ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
         mNativeContext = nativeInit();
 
@@ -406,7 +378,8 @@ public class LorieView extends FrameLayout implements InputStub {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
-        Choreographer.getInstance().postFrameCallback(cursorPlacer);
+        if (cursorOverlay)
+            Choreographer.getInstance().postFrameCallback(cursorPlacer);
     }
 
     @Override
@@ -425,14 +398,16 @@ public class LorieView extends FrameLayout implements InputStub {
     /** Hands the surface over to the X server that has missed it. */
     void sendSurface() {
         Surface surface = pictureView.getHolder().getSurface();
-        Surface cursorSurface = cursorView.getHolder().getSurface();
         activity.windowChanged(surface != null && surface.isValid() ? surface : null);
-        activity.cursorWindowChanged(cursorSurface != null && cursorSurface.isValid() ? cursorSurface : null);
+        if (cursorOverlay) {
+            Surface cursorSurface = cursorView.getHolder().getSurface();
+            activity.cursorWindowChanged(cursorSurface != null && cursorSurface.isValid() ? cursorSurface : null);
+        }
         updateViewport();
     }
 
     private void placeCursor() {
-        if (mNativeContext == 0 || inputSourceWidth <= 0.f || inputSourceHeight <= 0.f || !getCursorState(mNativeContext, cursorState))
+        if (!cursorOverlay || mNativeContext == 0 || inputSourceWidth <= 0.f || inputSourceHeight <= 0.f || !getCursorState(mNativeContext, cursorState))
             return;
 
         float scaleX = inputViewport.width() / inputSourceWidth, scaleY = inputViewport.height() / inputSourceHeight;
@@ -453,13 +428,22 @@ public class LorieView extends FrameLayout implements InputStub {
         updateViewport();
     }
 
-    /** Shows or hides the soft keyboard for this view, the same way focusing an editable field would. */
+    /** Shows or hides the soft keyboard as if an editable field had received focus. */
     public void setKeyboardVisible(boolean visible) {
+        keyboardRequested = visible;
         if (visible) {
             requestFocus();
-            mIMM.showSoftInput(this, 0);
-        } else
+            mIMM.showSoftInput(this, InputMethodManager.SHOW_IMPLICIT);
+            // Some IMEs ignore the first implicit request when the surface just
+            // gained focus. Retrying once with force makes Back reliable, but a
+            // hide request in between must cancel the retry.
+            post(() -> {
+                if (keyboardRequested)
+                    mIMM.showSoftInput(this, InputMethodManager.SHOW_FORCED);
+            });
+        } else {
             mIMM.hideSoftInputFromWindow(getWindowToken(), 0);
+        }
     }
 
     public void toggleKeyboardVisible() {
@@ -773,30 +757,32 @@ public class LorieView extends FrameLayout implements InputStub {
     }
 
     @Override
+    public boolean onCheckIsTextEditor() {
+        return true;
+    }
+
+    @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
         if (activity.prefs.enforceCharBasedInput.get())
             outAttrs.inputType = InputType.TYPE_NULL;
         else
-            outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_NORMAL;
-        outAttrs.actionLabel = "↵";
-        // Note that IME_ACTION_NONE cannot be used as that makes it impossible to input newlines using the on-screen
-        // keyboard on Android TV (see https://github.com/termux/termux-app/issues/221).
-        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_FULLSCREEN;
+            outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_NORMAL;
+        // The X11 surface has no real text selection, so a full-screen extract
+        // editor would hide the desktop and lose the insertion point.
+        outAttrs.imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI;
+        outAttrs.initialSelStart = 0;
+        outAttrs.initialSelEnd = 0;
+        outAttrs.initialCapsMode = 0;
         return mConnection;
     }
 
     /**
-     * Unfortunately there is no direct way to focus inside X windows.
-     * As a workaround we will reset IME on X window focus change and any user interaction
-     * with LorieView except sending keys, text (Unicode) and mouse movements.
-     * We must reset IME to get rid of pending composing, predictive text and other status related stuff.
-     * It is called from native code, not from Java.
-     * @noinspection unused
+     * The focused X11 widget cannot be inspected, so reset composing state when
+     * the native side reports a focus or window change.
      */
     @Keep void resetIme() {
-        if (!commitedText)
+        if (!committedText)
             return;
-
         postDelayed(() -> {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU)
                 mIMM.invalidateInput(this);
@@ -805,7 +791,11 @@ public class LorieView extends FrameLayout implements InputStub {
         }, 10);
     }
 
+    /** Fills {renderedFrames, lastFrameNanos, lastCursorNanos, overlay} for diagnostics. */
+    public boolean getLatencyStats(long[] out) { return getLatencyStats(mNativeContext, out); }
+
     @FastNative private native long nativeInit();
+    @FastNative private native boolean getLatencyStats(long ptr, long[] out);
     @FastNative private native void nativeDestroy(long ptr);
     @FastNative private native void setFiltering(long ptr, int filtering);
     @FastNative private native void setClipboardSyncEnabled(long ptr, boolean enabled, boolean ignored);

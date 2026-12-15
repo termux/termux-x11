@@ -21,6 +21,7 @@ import android.hardware.display.DisplayManager;
 import android.hardware.input.InputManager;
 import android.net.Uri;
 import android.os.Handler;
+import android.os.Looper;
 import android.os.Build;
 import android.util.DisplayMetrics;
 import android.view.Display;
@@ -30,7 +31,6 @@ import android.view.KeyEvent;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
-import android.view.ViewConfiguration;
 
 import androidx.annotation.IntDef;
 import androidx.core.app.NotificationCompat;
@@ -105,6 +105,7 @@ public class TouchInputHandler {
     private final DisplayMetrics mMetrics = new DisplayMetrics();
     private final float[] mappedPoint = new float[2];
     private final float[] matrixValues = new float[9];
+    private final TrackpadMotion mTrackpadMotion = new TrackpadMotion();
 
     private final BiConsumer<Integer, Boolean> noAction = (key, down) -> {};
     private BiConsumer<Integer, Boolean> swipeUpAction = noAction, swipeDownAction = noAction,
@@ -112,6 +113,13 @@ public class TouchInputHandler {
             mediaKeysAction = noAction;
 
     private static final int KEY_BACK = 158;
+
+    /**
+     * Carries the resolved preference value alongside the broadcast. Without
+     * it, LorieApp would ask this method for the action again and broadcast the
+     * same intent forever.
+     */
+    public static final String EXTRA_RESOLVED_ACTION = "resolved_action";
 
     private boolean keyIntercepting = false;
     private boolean ignoreGamepadEvents = false;
@@ -350,6 +358,8 @@ public class TouchInputHandler {
             return mHMListener.onTouch(view, event);
 
         if (event.getToolType(event.getActionIndex()) == MotionEvent.TOOL_TYPE_FINGER) {
+            if (mInputStrategy instanceof InputStrategyInterface.TrackpadInputStrategy)
+                mTrackpadMotion.onPointerCount(event.getPointerCount());
             // Dex touchpad (in non-captured mode) sends events as finger, but it should be considered as a mouse.
             if (isDexEvent(event) && mDexListener.onTouch(view, event))
                 return true;
@@ -385,6 +395,7 @@ public class TouchInputHandler {
                     mSuppressCursorMovement = false;
                     mSwipeCompleted = false;
                     mIsDragging = false;
+                    mTrackpadMotion.reset();
                     break;
 
                 case MotionEvent.ACTION_SCROLL:
@@ -393,6 +404,13 @@ public class TouchInputHandler {
 
                 case MotionEvent.ACTION_POINTER_DOWN:
                     mTotalMotionY = 0;
+                    mTrackpadMotion.reset();
+                    break;
+
+                case MotionEvent.ACTION_POINTER_UP:
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    mTrackpadMotion.reset();
                     break;
 
                 default:
@@ -462,7 +480,6 @@ public class TouchInputHandler {
 
     public void reloadPreferences(Prefs p) {
         setInputMode(Integer.parseInt(p.touchMode.get()));
-        mInjector.tapToMove = p.tapToMove.get();
         mInjector.invertScrolling = p.invertScrolling.get();
         mInjector.preferScancodes = p.preferScancodes.get();
         mInjector.pointerCapture = p.pointerCapture.get();
@@ -470,6 +487,7 @@ public class TouchInputHandler {
                 "1".equals(p.touchMode.get()) &&
                 !"native".equals(p.displayResolutionMode.get());
         mInjector.capturedPointerSpeedFactor = ((float) p.capturedPointerSpeedFactor.get())/100;
+        mInjector.trackpadPointerSpeed = p.trackpadPointerSpeed.get();
         mInjector.dexMetaKeyCapture = p.dexMetaKeyCapture.get();
         mInjector.stylusIsMouse = p.stylusIsMouse.get();
         mInjector.stylusButtonContactModifierMode = p.stylusButtonContactModifierMode.get();
@@ -518,16 +536,41 @@ public class TouchInputHandler {
             return noAction;
 
         switch(pref.asList().get()) {
-            case "toggle soft keyboard": return (key, down) -> { if (down) mActivity.toggleKeyboardVisibility(); };
-            case "toggle additional key bar": return (key, down) -> { if (down) mActivity.toggleExtraKeys(); };
             case "open preferences": return (key, down) -> { if (down) mActivity.startActivity(new Intent(mActivity, LoriePreferences.class) {{ setAction(Intent.ACTION_MAIN); }}); };
             case "release pointer and keyboard capture": return (key, down) -> { if (down) setCapturingEnabled(false); };
-            case "toggle fullscreen": return (key, down) -> { if (down) mActivity.prefs.fullscreen.put(!mActivity.prefs.fullscreen.get()); };
             case "exit": return (key, down) -> { if (down) mActivity.finish(); };
             case "send volume up": return (key, down) -> mActivity.getLorieView().sendKeyEvent(0, KEYCODE_VOLUME_UP, down);
             case "send volume down": return (key, down) -> mActivity.getLorieView().sendKeyEvent(0, KEYCODE_VOLUME_DOWN, down);
             case "send media action": return (key, down) -> mActivity.getLorieView().sendKeyEvent(0, key, down);
+            case "toggle soft keyboard":
+            case "toggle additional key bar":
+                return (key, down) -> {
+                    if (down) {
+                        Intent intent = new Intent(MainActivity.ACTION_CUSTOM);
+                        intent.putExtra("what", name);
+                        intent.putExtra(EXTRA_RESOLVED_ACTION, pref.asList().get());
+                        intent.putExtra(CmdEntryPoint.EXTRA_DOCUMENT_TAG, mActivity.getTag());
+                        intent.setPackage(mActivity.getPackageName());
+                        mActivity.sendBroadcast(intent);
+                    }
+                };
             default: return noAction;
+        }
+    }
+
+    /** Executes an ACTION_CUSTOM that already carries its resolved action. */
+    public boolean executeResolvedAction(String action) {
+        if (action == null)
+            return false;
+        switch (action) {
+            case "toggle soft keyboard":
+                mActivity.toggleKeyboardVisibility();
+                return true;
+            case "toggle additional key bar":
+                mActivity.toggleExtraKeys();
+                return true;
+            default:
+                return false;
         }
     }
 
@@ -593,9 +636,12 @@ public class TouchInputHandler {
         return !mInjector.pauseKeyInterceptingWithEsc || keyIntercepting;
     }
 
-    private void moveCursorByOffset(float deltaX, float deltaY) {
-        if (mInputStrategy instanceof InputStrategyInterface.TrackpadInputStrategy)
-            mInjector.sendCursorMove(-deltaX, -deltaY, true);
+    private void moveCursorByOffset(float deltaX, float deltaY, long eventTimeMs) {
+        if (mInputStrategy instanceof InputStrategyInterface.TrackpadInputStrategy) {
+            float[] delta = mTrackpadMotion.apply(-deltaX, -deltaY, eventTimeMs, mInjector.trackpadPointerSpeed);
+            if (delta[0] != 0f || delta[1] != 0f)
+                mInjector.sendCursorMove(delta[0], delta[1], true);
+        }
         else if (mInputStrategy instanceof InputStrategyInterface.SimulatedTouchInputStrategy) {
             PointF cursorPos = mRenderData.getCursorPosition();
             cursorPos.offset(-deltaX, -deltaY);
@@ -656,11 +702,7 @@ public class TouchInputHandler {
             mGestureListenerHandler.postDelayed(() -> mActivity.getLorieView().clearPinchZoomFocus(), CURSOR_SYNC_RELEASE_GRACE_MS);
         }
 
-        private final Handler mGestureListenerHandler = new Handler(msg -> {
-            if (msg.what == InputStub.BUTTON_LEFT)
-                mInputStrategy.onTap(InputStub.BUTTON_LEFT);
-            return true;
-        });
+        private final Handler mGestureListenerHandler = new Handler(Looper.getMainLooper());
 
         /**
          * Called when the user drags one or more fingers across the touchscreen.
@@ -717,7 +759,7 @@ public class TouchInputHandler {
                     distanceX *= mRenderData.scale.x;
                     distanceY *= mRenderData.scale.y;
                 }
-                moveCursorByOffset(distanceX, distanceY);
+                moveCursorByOffset(distanceX, distanceY, e2.getEventTime());
             }
             if (!(mInputStrategy instanceof InputStrategyInterface.TrackpadInputStrategy) && mIsDragging) {
                 // Ensure the cursor follows the user's finger when the user is dragging under
@@ -832,6 +874,13 @@ public class TouchInputHandler {
          */
         @Override
         public void onTap(int pointerCount, float x, float y) {
+            if (mIsDragging) {
+                // A long-press drag already sent the button press/release.
+                // Do not append a second click on the same gesture.
+                mIsDragging = false;
+                return;
+            }
+
             int button = mouseButtonFromPointerCount(pointerCount);
             if (button == InputStub.BUTTON_UNDEFINED)
                 return;
@@ -843,10 +892,9 @@ public class TouchInputHandler {
                 moveCursorToScreenPoint(x, y);
             }
 
-            if (button != InputStub.BUTTON_LEFT || !(mInjector.tapToMove && mInputStrategy instanceof InputStrategyInterface.TrackpadInputStrategy))
-                mInputStrategy.onTap(button);
-            else
-                mGestureListenerHandler.sendEmptyMessageDelayed(InputStub.BUTTON_LEFT, ViewConfiguration.getDoubleTapTimeout());
+            // Send the click with the same event. Waiting for the double-tap
+            // timeout made every trackpad click feel delayed by ~300 ms.
+            mInputStrategy.onTap(button);
         }
 
         private float mLastFocusX;
@@ -855,13 +903,6 @@ public class TouchInputHandler {
         public boolean onDoubleTapEvent(MotionEvent e) {
             if (e.getPointerCount() == 1) {
                 switch(e.getActionMasked()) {
-                    case MotionEvent.ACTION_DOWN:
-                        if (mInjector.tapToMove && mInputStrategy instanceof InputStrategyInterface.TrackpadInputStrategy) {
-                            mGestureListenerHandler.removeMessages(InputStub.BUTTON_LEFT);
-                            if (mInputStrategy.onPressAndHold(InputStub.BUTTON_LEFT, true))
-                                mIsDragging = true;
-                        }
-                        break;
                     case MotionEvent.ACTION_MOVE:
                         onScroll(null, e, mLastFocusX - e.getX(), mLastFocusY - e.getY());
                         break;
@@ -935,6 +976,22 @@ public class TouchInputHandler {
                 return true;
         }
         return false;
+    }
+
+    /**
+     * Applies the configured Back action. Called by both the key listener and
+     * the Android 13+ predictive-back callback, never by a rebroadcast loop.
+     */
+    public boolean handleBackButton() {
+        if (!mActivity.getLorieView().connected()) {
+            mActivity.finish();
+            return true;
+        }
+        if (backButtonAction == null || backButtonAction == noAction)
+            return false;
+        backButtonAction.accept(KEYCODE_BACK, true);
+        backButtonAction.accept(KEYCODE_BACK, false);
+        return true;
     }
 
     public boolean sendKeyEvent(KeyEvent e) {

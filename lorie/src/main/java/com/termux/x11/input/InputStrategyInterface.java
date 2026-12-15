@@ -258,9 +258,9 @@ public interface InputStrategyInterface {
 
         @Override
         public boolean onPressAndHold(int button, boolean force) {
-            if (mInjector.tapToMove && !force)
-                return false;
-
+            // Press and hold always grabs the cursor at its current location.
+            // The trackpad never warps to the finger, so drags start where the
+            // cursor already is, like a laptop trackpad.
             mInjector.sendMouseDown(button, true);
             mHeldButton = button;
             return true;

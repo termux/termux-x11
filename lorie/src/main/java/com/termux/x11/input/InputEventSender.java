@@ -17,6 +17,7 @@ import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
+import com.termux.x11.LatencyTracker;
 import com.termux.x11.MainActivity;
 
 import java.util.List;
@@ -42,12 +43,12 @@ public final class InputEventSender {
     private final InputStub mInjector;
     private final float[] mappedPoint = new float[2];
 
-    public boolean tapToMove = false;
     public boolean invertScrolling = false;
     public boolean preferScancodes = false;
     public boolean pointerCapture = false;
     public boolean scaleTouchpad = false;
-    public float capturedPointerSpeedFactor = 100;
+    public float capturedPointerSpeedFactor = 1.2f;
+    public int trackpadPointerSpeed = 120;
     public boolean dexMetaKeyCapture = false;
     public boolean pauseKeyInterceptingWithEsc = false;
     public boolean stylusIsMouse = false;
@@ -122,6 +123,7 @@ public final class InputEventSender {
     public void sendMouseEvent(PointF pos, int button, boolean down, boolean relative) {
         if (!buttons.contains(button))
             return;
+        LatencyTracker.onInput(System.nanoTime());
         flushPendingRelease();
         mInjector.sendMouseEvent(pos != null ? (int) pos.x : 0, pos != null ? (int) pos.y : 0, button, down, relative);
     }
@@ -192,6 +194,8 @@ public final class InputEventSender {
      *              function.
      */
     public void sendTouchEvent(MotionEvent event, RenderData renderData) {
+        if (event.getDeviceId() >= 0)
+            LatencyTracker.onInput(System.nanoTime());
         int action = event.getActionMasked();
         releaseMissingPointers(action == MotionEvent.ACTION_DOWN || action == ACTION_CANCEL ? null : event);
         if (action == ACTION_CANCEL)
@@ -235,6 +239,8 @@ public final class InputEventSender {
      * avoids sending a key-up event for a key that was previously injected as a text-event.
      */
     public boolean sendKeyEvent(KeyEvent e) {
+        if (e.getDeviceId() >= 0)
+            LatencyTracker.onInput(System.nanoTime());
         int keyCode = e.getKeyCode();
         boolean pressed = e.getAction() == KeyEvent.ACTION_DOWN;
 

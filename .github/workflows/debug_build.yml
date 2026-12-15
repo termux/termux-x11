@@ -65,6 +65,18 @@ jobs:
         name: termux-x11-sharedUid-debug
         path: ./lorie-app/build/outputs/apk/sharedUid/debug/termux-x11-sharedUid-debug.apk
 
+    - name: Store default-release APK
+      uses: actions/upload-artifact@v7
+      with:
+        name: termux-x11-default-release
+        path: ./lorie-app/build/outputs/apk/default/release/termux-x11-default-release.apk
+
+    - name: Store sharedUid-release APK
+      uses: actions/upload-artifact@v7
+      with:
+        name: termux-x11-sharedUid-release
+        path: ./lorie-app/build/outputs/apk/sharedUid/release/termux-x11-sharedUid-release.apk
+
     - name: Store companion package
       uses: actions/upload-artifact@v7
       with:

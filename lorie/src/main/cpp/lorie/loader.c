@@ -363,6 +363,28 @@ static int preferences(int argc, char **argv, const char *apk) {
     return preferenceReply.code;
 }
 
+/* Waits until the child exits or is killed, reporting its state changes; returns -1 if waitpid fails */
+int lorieWaitChild(pid_t pid) {
+    int status;
+    do {
+        pid_t w = waitpid(pid, &status, 0);
+        if (w == -1) {
+            perror("waitpid");
+            return -1;
+        }
+
+        if (WIFEXITED(status))
+            printf("%d exited, status=%d\n", w, WEXITSTATUS(status));
+        else if (WIFSIGNALED(status))
+            printf("%d killed by signal %d\n", w, WTERMSIG(status));
+        else if (WIFSTOPPED(status))
+            printf("%d stopped by signal %d\n", w, WSTOPSIG(status));
+        else if (WIFCONTINUED(status))
+            printf("%d continued\n", w);
+    } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+    return 0;
+}
+
 /* ICmdEntryInterface of the X server, what CmdEntryPoint implements in app_process */
 static bool serverTransact(uint32_t code, const lorieParcel *in, lorieParcel *out) {
     switch (code) {

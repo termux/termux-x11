@@ -72,6 +72,7 @@ bool lorieStartServer(int argc, char **argv, JavaVM *vm, const lorieServerHost *
 int lorieCreateXConnection(void);
 int lorieCreateLogcatOutput(void);
 void lorieReportFatalError(const char *message);
+int lorieWaitChild(pid_t pid);
 /* Both take over the reference to the window */
 void lorieWindowChanged(ANativeWindow *window);
 void lorieCursorWindowChanged(ANativeWindow *window);

@@ -201,24 +201,8 @@ static void* ddxReadyThread(unused void* cookie) {
             dprintf(2, "Failed to start command `sh -c \"%s\"`: %s\n", xstartup, strerror(errno));
             abort();
         } else {
-            int status;
-            do {
-                pid_t w = waitpid(pid, &status, 0);
-                if (w == -1) {
-                    perror("waitpid");
-                    GiveUp(SIGKILL);
-                }
-
-                if (WIFEXITED(status)) {
-                    printf("%d exited, status=%d\n", w, WEXITSTATUS(status));
-                } else if (WIFSIGNALED(status)) {
-                    printf("%d killed by signal %d\n", w, WTERMSIG(status));
-                } else if (WIFSTOPPED(status)) {
-                    printf("%d stopped by signal %d\n", w, WSTOPSIG(status));
-                } else if (WIFCONTINUED(status)) {
-                    printf("%d continued\n", w);
-                }
-            } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+            if (lorieWaitChild(pid) < 0)
+                GiveUp(SIGKILL);
             GiveUp(SIGINT);
         }
     }

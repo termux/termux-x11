@@ -30,6 +30,7 @@ import android.view.Choreographer;
 import android.view.KeyEvent;
 import android.view.Display;
 import android.view.Surface;
+import android.view.SurfaceControl;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
 import android.view.ViewGroup;
@@ -43,6 +44,7 @@ import android.view.inputmethod.SurroundingText;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import android.widget.FrameLayout;
 
 import androidx.core.math.MathUtils;
@@ -343,6 +345,9 @@ public class LorieView extends FrameLayout implements InputStub {
     private final HoleSurfaceView pictureView = new HoleSurfaceView(getContext());
     private final HoleSurfaceView cursorView = new HoleSurfaceView(getContext());
     private final int[] cursorState = new int[6];
+    private final int[] cursorLocation = new int[2];
+    private final Rect cursorCrop = new Rect(), cursorFrame = new Rect(), appliedCursorFrame = new Rect();
+    private final SurfaceControl.Transaction cursorTransaction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new SurfaceControl.Transaction() : null;
     private final Choreographer.FrameCallback cursorPlacer = new Choreographer.FrameCallback() {
         @Override public void doFrame(long frameTimeNanos) {
             placeCursor();
@@ -446,6 +451,26 @@ public class LorieView extends FrameLayout implements InputStub {
         }
         cursorView.setTranslationX(Math.round(inputViewport.left + (cursorState[0] - cursorState[2] - inputSourceLeft) * scaleX));
         cursorView.setTranslationY(Math.round(inputViewport.top + (cursorState[1] - cursorState[3] - inputSourceTop) * scaleY));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            moveCursorSurface(w, h);
+    }
+
+    /** Applies the position SurfaceView may hold until the next frame of the window. */
+    @RequiresApi(Build.VERSION_CODES.R)
+    private void moveCursorSurface(int w, int h) {
+        SurfaceControl surface = cursorView.getSurfaceControl();
+        cursorView.getLocationInWindow(cursorLocation);
+        cursorCrop.set(0, 0, w, h);
+        cursorFrame.set(cursorCrop);
+        cursorFrame.offset(cursorLocation[0], cursorLocation[1]);
+        if (surface == null || !surface.isValid() || cursorFrame.equals(appliedCursorFrame))
+            return;
+
+        appliedCursorFrame.set(cursorFrame);
+        if (Build.VERSION.SDK_INT == Build.VERSION_CODES.R)
+            pictureView.invalidate();
+        else
+            cursorTransaction.setGeometry(surface, cursorCrop, cursorFrame, Surface.ROTATION_0).apply();
     }
 
     public void triggerCallback() {

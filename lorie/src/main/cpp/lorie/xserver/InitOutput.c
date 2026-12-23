@@ -154,7 +154,8 @@ void OsVendorInit(void) {
         _exit(1);
     }
 
-    if (lorieStartRenderer(lorieScreen.shared, &lorieScreen.state))
+    static const lorieRendererHost rendererHost = { lorieSendShownChanged, lorieSyncRootForGpu };
+    if (lorieStartRenderer(lorieScreen.shared, &lorieScreen.state, &rendererHost))
         lorieScreen.root.legacyDrawing = TRUE;
     lorieListenForKnocks(documentTag ? DOCUMENT_PORT_BASE + atoi(display) : PORT, documentTag);
 }

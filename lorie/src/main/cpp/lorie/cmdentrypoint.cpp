@@ -454,7 +454,7 @@ void handleLorieEvents(int fd, __unused int ready, __unused void *ignored) {
                 break;
             }
             case EVENT_VIEW_CHANGED: {
-                renderer.applyView();
+                lorieViewChanged();
                 break;
             }
             case EVENT_SYNC: {
@@ -538,13 +538,17 @@ void lorieSendSharedServerState(int memfd) {
     }
 }
 
-bool lorieStartRenderer(struct lorie_shared_server_state* shared, struct lorie_renderer_state** state) {
+bool lorieStartRenderer(struct lorie_shared_server_state* shared, struct lorie_renderer_state** state, const lorieRendererHost* host) {
     *state = &renderer;
-    return renderer.init(vm, shared);
+    return renderer.init(vm, shared, host);
 }
 
 void lorieWakeRenderer(void) {
     pthread_cond_signal(&renderer.stateCond);
+}
+
+void lorieViewChanged(void) {
+    renderer.applyView();
 }
 
 void lorieRegisterBuffer(LorieBuffer* buffer) {

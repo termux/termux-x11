@@ -43,6 +43,7 @@ import android.view.ViewGroup;
 
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
+import androidx.annotation.RequiresApi;
 import android.widget.FrameLayout;
 
 import androidx.core.math.MathUtils;
@@ -307,6 +308,9 @@ public class LorieView extends FrameLayout implements InputStub {
     private float overlayScaleTarget = 1.f;
     private float overlayScaleCurrent = 1.f;
     private final int[] cursorState = new int[6];
+    private final int[] cursorLocation = new int[2];
+    private final Rect cursorCrop = new Rect(), cursorFrame = new Rect(), appliedCursorFrame = new Rect();
+    private final SurfaceControl.Transaction cursorTransaction = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S ? new SurfaceControl.Transaction() : null;
     private final Choreographer.FrameCallback cursorPlacer = new Choreographer.FrameCallback() {
         @Override public void doFrame(long frameTimeNanos) {
             if (overlayScaleCurrent != overlayScaleTarget) {

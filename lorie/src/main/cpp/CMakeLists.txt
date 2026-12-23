@@ -98,3 +98,7 @@ set(CMAKE_REQUIRED_QUIET ${CMAKE_REQUIRED_QUIET_OLD})
 foreach(project xorgproto fontenc md pixman xshmfence Xdmcp Xau Xfont2 xkbcomp xserver)
     include(recipes/${project}.cmake)
 endforeach()
+
+add_library(lorie-drm-shim SHARED "lorie/drm/evdev.c" "lorie/drm/fs.c" "lorie/drm/kms.c" "lorie/drm/udev.c" "lorie/drm/wlr.c")
+target_compile_options(lorie-drm-shim PRIVATE "-Wall" "-Wno-unused-result")
+target_link_libraries(lorie-drm-shim dl)

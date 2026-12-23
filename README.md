@@ -99,6 +99,13 @@ To bring up a tagged window's activity:
 am start --user 0 -n com.termux.x11/com.termux.x11.MainActivity -d main
 ```
 
+## Running a Wayland compositor on the display (experimental)
+`--drm` runs a compositor instead of an X server. The command after `--` gets an emulated DRM/KMS device and input devices, and `termux-x11` exits with it:
+```
+termux-x11 --drm -- <command>
+```
+The compositor must be built with its DRM backend. Programs started inside the session see only the emulated devices.
+
 ## Using with proot environment
 If you plan to use the program with proot, keep in mind that you need to launch proot/proot-distro with the --shared-tmp option. 
 

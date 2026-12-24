@@ -14,6 +14,7 @@ import android.graphics.PointF;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.InputDevice;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.MotionEvent;
 
@@ -59,6 +60,8 @@ public final class InputEventSender {
 
     /** Last Caps/Num/Scroll Lock state sent to the host, or -1 if none has been sent yet. */
     private int mLockKeysState = -1;
+
+    private int mCombiningAccent;
 
     public InputEventSender(MainActivity activity, InputStub injector) {
         if (injector == null)
@@ -229,6 +232,19 @@ public final class InputEventSender {
         }
     }
 
+    /** Returns the text to type for a {@link KeyEvent#getUnicodeChar()} value, holding back dead keys. */
+    private String composeText(int unicode) {
+        String pending = mCombiningAccent != 0 ? new String(Character.toChars(mCombiningAccent)) : "";
+        if ((unicode & KeyCharacterMap.COMBINING_ACCENT) != 0) {
+            mCombiningAccent = unicode & KeyCharacterMap.COMBINING_ACCENT_MASK;
+            return pending;
+        }
+
+        int composed = mCombiningAccent != 0 ? KeyCharacterMap.getDeadChar(mCombiningAccent, unicode) : 0;
+        mCombiningAccent = 0;
+        return composed != 0 ? new String(Character.toChars(composed)) : pending + new String(Character.toChars(unicode));
+    }
+
     /**
      * Converts the {@link KeyEvent} into low-level events and sends them to the host as either
      * key-events or text-events. This contains some logic for handling some special keys, and
@@ -268,16 +284,20 @@ public final class InputEventSender {
                 || ((e.getMetaState() & META_ALT_RIGHT_ON) != 0 && (e.getCharacters() != null || e.getUnicodeChar() != 0)); // For layouts with AltGr
         // For Enter getUnicodeChar() returns 10 (line feed), but we still
         // want to send it as KeyEvent.
-        char unicode = keyCode != KEYCODE_ENTER ? (char) e.getUnicodeChar() : 0;
+        int unicode = keyCode != KEYCODE_ENTER ? e.getUnicodeChar() : 0;
         int scancode = (preferScancodes || !no_modifiers) ? e.getScanCode(): 0;
 
         if (!preferScancodes) {
             if (pressed && unicode != 0 && no_modifiers) {
                 mPressedTextKeys.add(keyCode);
+                String text = composeText(unicode);
+                if (text.isEmpty())
+                    return true;
+
                 if ((e.getMetaState() & META_ALT_RIGHT_ON) != 0)
                     mInjector.sendKeyEvent(0, KEYCODE_ALT_RIGHT, false); // For layouts with AltGr
 
-                mInjector.sendTextEvent(String.valueOf(unicode).getBytes(UTF_8));
+                mInjector.sendTextEvent(text.getBytes(UTF_8));
 
                 if ((e.getMetaState() & META_ALT_RIGHT_ON) != 0)
                     mInjector.sendKeyEvent(0, KEYCODE_ALT_RIGHT, true); // For layouts with AltGr

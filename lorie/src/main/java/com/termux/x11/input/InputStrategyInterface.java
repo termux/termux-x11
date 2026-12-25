@@ -197,6 +197,7 @@ public interface InputStrategyInterface {
                     mSingleFinger = false;
                     // fall through
                 case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
                     if (mHeldButton != InputStub.BUTTON_UNDEFINED) {
                         mInjector.sendMouseUp(mHeldButton, false);
                         mHeldButton = InputStub.BUTTON_UNDEFINED;
@@ -273,7 +274,8 @@ public interface InputStrategyInterface {
 
         @Override
         public void onMotionEvent(MotionEvent event) {
-            if (event.getActionMasked() == MotionEvent.ACTION_UP && mHeldButton != InputStub.BUTTON_UNDEFINED) {
+            int action = event.getActionMasked();
+            if ((action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) && mHeldButton != InputStub.BUTTON_UNDEFINED) {
                 mInjector.sendMouseUp(mHeldButton, true);
                 mHeldButton = InputStub.BUTTON_UNDEFINED;
             }

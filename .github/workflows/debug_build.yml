@@ -109,24 +109,3 @@ jobs:
         ./lorie-app/build/outputs/apk/sharedUid/release/termux-x11-sharedUid-release.apk
         ./shell-loader/build/outputs/companion/termux-x11-*-all.deb
         ./shell-loader/build/outputs/companion/termux-x11-*-any.pkg.tar.xz
-
-  dependabot-merge:
-    name: "Dependabot merge"
-    needs: build
-    if: github.event_name == 'pull_request' && github.actor == 'dependabot[bot]'
-    runs-on: ubuntu-latest
-    # pull_request caps the token at read-only for forks, and Dependabot runs start read-only too.
-    # Unlike a fork, a Dependabot branch lives in this repository, so the permissions below do apply.
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-    - name: Merge
-      run: |
-        if [[ "$PR_TITLE" =~ from\ v?([0-9]+)[^\ ]*\ to\ v?([0-9]+) && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
-          gh pr merge --rebase "$PR_URL"
-        fi
-      env:
-        PR_URL: ${{ github.event.pull_request.html_url }}
-        PR_TITLE: ${{ github.event.pull_request.title }}
-        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

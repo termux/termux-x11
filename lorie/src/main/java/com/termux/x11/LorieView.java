@@ -653,7 +653,9 @@ public class LorieView extends FrameLayout implements InputStub {
         int drawH = availableH;
 
         // A floating window is given the aspect ratio of the picture, stretching it there is pointless.
-        if (dimensionsFrozen || !prefs.displayStretch.get()) {
+        String mode = prefs.displayResolutionMode.get();
+        boolean stretch = prefs.displayStretch.get() && ("exact".equals(mode) || "custom".equals(mode));
+        if (dimensionsFrozen || !stretch) {
             if (drawW > drawH * p.x / p.y)
                 drawW = drawH * p.x / p.y;
             else

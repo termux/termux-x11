@@ -382,11 +382,11 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
             setVisible("displayResolutionCustom", displayResMode.contentEquals("custom"));
 
             setEnabled("dexMetaKeyCapture", !prefs().enableAccessibilityServiceAutomatically.get());
-            setEnabled("enableAccessibilityServiceAutomatically", !prefs().dexMetaKeyCapture.get());
             lockSwitch("pauseKeyInterceptingWithEsc", !(prefs().dexMetaKeyCapture.get() ||
                     prefs().enableAccessibilityServiceAutomatically.get() ||
                     KeyInterceptor.isLaunched()), false);
-            setEnabled("enableAccessibilityServiceAutomatically", prefs().enableAccessibilityServiceAutomatically.get() || KeyInterceptor.isLaunched());
+            setEnabled("enableAccessibilityServiceAutomatically", prefs().enableAccessibilityServiceAutomatically.get() ||
+                    (KeyInterceptor.isLaunched() && !prefs().dexMetaKeyCapture.get()));
             setEnabled("filterOutWinkey", prefs().enableAccessibilityServiceAutomatically.get() || KeyInterceptor.isLaunched());
 
             boolean displayStretchEnabled = "exact".contentEquals(prefs().displayResolutionMode.get()) || "custom".contentEquals(prefs().displayResolutionMode.get());

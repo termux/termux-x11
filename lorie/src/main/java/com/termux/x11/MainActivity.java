@@ -840,7 +840,7 @@ public class MainActivity extends AppCompatActivity {
         showMouseAuxButtons(prefs.showMouseHelper.get());
         showStylusAuxButtons(prefs.showStylusClickOverride.get());
 
-        getTerminalToolbarViewPager().setAlpha(isInPictureInPictureMode ? 0.f : prefs.adjustHeightForEK.get() ? 1.f : ((float) prefs.opacityEKBar.get())/100);
+        getTerminalToolbarViewPager().setAlpha(getPagerAlpha());
 
         lorieView.requestLayout();
         lorieView.invalidate();
@@ -917,7 +917,7 @@ public class MainActivity extends AppCompatActivity {
         ViewGroup parent = (ViewGroup) pager.getParent();
 
         boolean showNow = !isInPictureInPictureMode && getLorieView().connected() && prefs.showAdditionalKbd.get()
-                && prefs.additionalKbdVisible.get() && (imeShown || !prefs.hideEKBarWithoutIme.get());
+                && prefs.additionalKbdVisible.get() && (imeShown || imeAnimating || !prefs.hideEKBarWithoutIme.get());
 
         pager.setVisibility(showNow ? View.VISIBLE : View.INVISIBLE);
 
@@ -989,7 +989,7 @@ public class MainActivity extends AppCompatActivity {
             // A bar tied to the keyboard follows the screen reseeding of the keyboard itself, so that
             // the screen either keeps its size or is never covered by the bar.
             boolean adjustHeight = prefs.hideEKBarWithoutIme.get()
-                    ? prefs.Reseed.get() : prefs.adjustHeightForEK.get();
+                    ? imeShown && prefs.Reseed.get() : prefs.adjustHeightForEK.get();
             ekbarContentInset = adjustHeight && showNow ? layoutParams.height : 0;
             applyContentInsets();
             makeSureHelpersAreVisibleAndInScreenBounds();
@@ -999,6 +999,8 @@ public class MainActivity extends AppCompatActivity {
     private int ekbarContentInset = 0;
     private int imeHeight = 0;
     private boolean imeShown = false;
+    private boolean imeAnimating = false;
+    private boolean imeToggled = false;
 
     private void applyContentInsets() {
         int pos = getPagerPosition();
@@ -1030,12 +1032,44 @@ public class MainActivity extends AppCompatActivity {
         if (imeHeight == height && imeShown == shown)
             return;
 
+        imeToggled |= imeShown != shown;
         imeHeight = height;
         imeShown = shown;
+        // The animation offsets the bar from its final place, so it has to be there already.
+        applyContentInsets();
         if (affectsExtraKeys)
             setTerminalToolbarView();
         else
             setTerminalToolbarViewLayout();
+    }
+
+    public void startImeAnimation() {
+        imeAnimating = true;
+        imeToggled = false;
+    }
+
+    public void animateIme(int height, float fraction) {
+        ViewPager pager = getTerminalToolbarViewPager();
+        float offset = imeHeight - height;
+        // A bar which comes and goes with the keyboard also has to travel its own height.
+        if (imeToggled && prefs.hideEKBarWithoutIme.get()) {
+            float visibility = imeShown ? fraction : 1 - fraction;
+            offset += (1 - visibility) * pager.getLayoutParams().height;
+            pager.setAlpha(getPagerAlpha() * visibility);
+        }
+        pager.setTranslationY(getPagerPosition() == PAGER_POSITION_BOTTOM ? offset : 0);
+    }
+
+    public void endImeAnimation() {
+        imeAnimating = false;
+        getTerminalToolbarViewPager().setTranslationY(0);
+        if (!imeShown && prefs.hideEKBarWithoutIme.get())
+            setTerminalToolbarView();
+        getTerminalToolbarViewPager().setAlpha(getPagerAlpha());
+    }
+
+    private float getPagerAlpha() {
+        return isInPictureInPictureMode ? 0.f : prefs.adjustHeightForEK.get() ? 1.f : ((float) prefs.opacityEKBar.get())/100;
     }
 
     public void toggleExtraKeys(boolean visible, boolean saveState) {
@@ -1281,7 +1315,7 @@ public class MainActivity extends AppCompatActivity {
         this.isInPictureInPictureMode = isInPictureInPictureMode;
         getLorieView().onPictureInPictureModeChanged(isInPictureInPictureMode);
         final ViewPager pager = getTerminalToolbarViewPager();
-        pager.setAlpha(isInPictureInPictureMode ? 0.f : prefs.adjustHeightForEK.get() ? 1.f : ((float) prefs.opacityEKBar.get())/100);
+        pager.setAlpha(getPagerAlpha());
         findViewById(R.id.mouse_buttons).setAlpha(isInPictureInPictureMode ? 0.f : 0.7f);
         findViewById(R.id.mouse_helper_visibility).setAlpha(isInPictureInPictureMode ? 0.f : 1.f);
         setTerminalToolbarView();

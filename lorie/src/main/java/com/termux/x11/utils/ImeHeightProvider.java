@@ -12,10 +12,14 @@ import android.view.WindowManager;
 import android.widget.FrameLayout;
 import android.widget.PopupWindow;
 
+import androidx.annotation.NonNull;
 import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowInsetsAnimationCompat;
 import androidx.core.view.WindowInsetsCompat;
 
 import com.termux.x11.MainActivity;
+
+import java.util.List;
 
 public class ImeHeightProvider {
     // Reports the soft keyboard height so the activity window never has to resize for it.
@@ -30,6 +34,27 @@ public class ImeHeightProvider {
             ViewCompat.setOnApplyWindowInsetsListener(activity.getWindow().getDecorView(), (v, insets) -> {
                 report(activity, content, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom, insets);
                 return ViewCompat.onApplyWindowInsets(v, insets);
+            });
+            ViewCompat.setWindowInsetsAnimationCallback(activity.getWindow().getDecorView(),
+                    new WindowInsetsAnimationCompat.Callback(WindowInsetsAnimationCompat.Callback.DISPATCH_MODE_CONTINUE_ON_SUBTREE) {
+                @Override public void onPrepare(@NonNull WindowInsetsAnimationCompat animation) {
+                    if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0)
+                        activity.startImeAnimation();
+                }
+
+                @NonNull @Override public WindowInsetsCompat onProgress(@NonNull WindowInsetsCompat insets,
+                        @NonNull List<WindowInsetsAnimationCompat> animations) {
+                    for (WindowInsetsAnimationCompat animation : animations)
+                        if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0)
+                            activity.animateIme(height(activity, content, insets.getInsets(WindowInsetsCompat.Type.ime()).bottom, insets),
+                                    animation.getInterpolatedFraction());
+                    return insets;
+                }
+
+                @Override public void onEnd(@NonNull WindowInsetsAnimationCompat animation) {
+                    if ((animation.getTypeMask() & WindowInsetsCompat.Type.ime()) != 0)
+                        activity.endImeAnimation();
+                }
             });
             return;
         }
@@ -65,14 +90,23 @@ public class ImeHeightProvider {
 
     // Both sources measure from the bottom of the screen, so they include the navigation bar
     // whenever it is shown below the keyboard - that space is already handled by fitsSystemWindows.
+    private static boolean ignoresIme(MainActivity activity) {
+        return !activity.hasWindowFocus() || SamsungDexUtils.checkDeXEnabled(activity) || activity.isInPictureInPictureMode();
+    }
+
+    private static int height(MainActivity activity, FrameLayout content, int bottom, WindowInsetsCompat insets) {
+        if (ignoresIme(activity))
+            return 0;
+
+        int navBottom = (insets != null && content.getChildAt(0).getFitsSystemWindows())
+                ? insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom : 0;
+        return Math.max(0, bottom - navBottom);
+    }
+
     private static void report(MainActivity activity, FrameLayout content, int bottom, WindowInsetsCompat insets) {
-        View child = content.getChildAt(0);
-        int imeHeight = 0;
+        int imeHeight = height(activity, content, bottom, insets);
         boolean imeShown = false;
-        if (activity.hasWindowFocus() && !SamsungDexUtils.checkDeXEnabled(activity) && !activity.isInPictureInPictureMode()) {
-            int navBottom = (insets != null && child.getFitsSystemWindows())
-                    ? insets.getInsets(WindowInsetsCompat.Type.navigationBars()).bottom : 0;
-            imeHeight = Math.max(0, bottom - navBottom);
+        if (!ignoresIme(activity)) {
             // A floating window the keyboard does not overlap gets no height out of it, but the
             // visibility of the insets does not depend on how much of them reaches the window.
             imeShown = SDK_INT >= VERSION_CODES.R && insets != null

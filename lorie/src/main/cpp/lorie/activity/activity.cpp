@@ -243,7 +243,7 @@ int LorieViewResources::xcallback(int fd, int events) {
                         log(ERROR, "Could not allocate clipboard buffer");
                         return xcallback(fd, ALOOPER_EVENT_HANGUP);
                     }
-                    read(connFd, clipboard, e.clipboardSend.count);
+                    recv(connFd, clipboard, e.clipboardSend.count, MSG_WAITALL);
                     clipboard[e.clipboardSend.count] = 0;
                     log(DEBUG, "Received clipboard (%zu bytes)", strlen(clipboard));
                     jmethodID id = env->GetMethodID(env->GetObjectClass(thiz), "setClipboardText","(Ljava/lang/String;)V");

@@ -27,6 +27,7 @@ import android.util.AttributeSet;
 import android.util.Log;
 import android.util.Rational;
 import android.view.Choreographer;
+import android.view.InputDevice;
 import android.view.KeyEvent;
 import android.view.Display;
 import android.view.Surface;
@@ -411,6 +412,8 @@ public class LorieView extends FrameLayout implements InputStub {
     @Override
     protected void onAttachedToWindow() {
         super.onAttachedToWindow();
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R)
+            requestUnbufferedDispatch(InputDevice.SOURCE_CLASS_POINTER | InputDevice.SOURCE_CLASS_TRACKBALL);
         Choreographer.getInstance().postFrameCallback(cursorPlacer);
     }
 

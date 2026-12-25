@@ -1,6 +1,11 @@
+// Both are bumped by .github/workflows/release.yml
+ext.termuxX11VersionCode = 15
 ext.termuxX11VersionName = {
-    def commit = 'git rev-parse --verify --short HEAD'.execute().text.trim()
     def version = "1.03.01"
+    // A release build has to be named the same whenever and wherever it is built
+    if ('git log -1 --format=%s'.execute().text.startsWith('chore(release): '))
+        return version
+    def commit = 'git rev-parse --verify --short HEAD'.execute().text.trim()
     "${version}-${commit.length() == 1 ? "nongit" : commit}-${(new Date()).format("dd.MM.yy")}"
 }()
 

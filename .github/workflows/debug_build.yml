@@ -81,14 +81,15 @@ jobs:
 
     - name: Update Nightly Release
       uses: andelf/nightly-release@main
-      if: github.repository == 'termux/termux-x11' && github.ref == 'refs/heads/master'
+      if: github.repository == 'termux/termux-x11' && (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       with:
         tag_name: nightly
         name: 'Nightly Release $$'
         draft: false
-        prerelease: false
+        # Keeps "latest release" and Obtainium on the versioned releases
+        prerelease: true
         body: |
           This is a nightly release of the termux-x11 app.
           Based on ${{ github.sha }}
@@ -97,6 +98,17 @@ jobs:
           ./lorie-app/build/outputs/apk/sharedUid/release/termux-x11-sharedUid-release.apk
           ./shell-loader/build/outputs/companion/termux-x11-*-all.deb
           ./shell-loader/build/outputs/companion/termux-x11-*-any.pkg.tar.xz
+
+    - name: Publish versioned release
+      if: github.repository == 'termux/termux-x11' && startsWith(github.ref, 'refs/tags/v')
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: >
+        gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes --latest
+        ./lorie-app/build/outputs/apk/default/release/termux-x11-default-release.apk
+        ./lorie-app/build/outputs/apk/sharedUid/release/termux-x11-sharedUid-release.apk
+        ./shell-loader/build/outputs/companion/termux-x11-*-all.deb
+        ./shell-loader/build/outputs/companion/termux-x11-*-any.pkg.tar.xz
 
   dependabot-merge:
     name: "Dependabot merge"

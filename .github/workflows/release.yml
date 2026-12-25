@@ -1,0 +1,44 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 0 * * *'
+
+permissions:
+  contents: write
+  actions: write
+
+concurrency: release
+
+jobs:
+  release:
+    name: "Bump version"
+    if: github.repository == 'termux/termux-x11'
+    runs-on: ubuntu-latest
+    steps:
+    - name: Clone repository
+      uses: actions/checkout@v7
+      with:
+        ref: master
+
+    - name: Bump version and build the release
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        if [[ "$(git log -1 --format=%s)" == "chore(release): "* ]]; then
+          echo "No commits since the last release"
+          exit 0
+        fi
+        file=lorie/version.gradle
+        name=$(grep -oP 'def version = "\K[^"]+' "$file")
+        code=$(grep -oP 'ext.termuxX11VersionCode = \K\d+' "$file")
+        next=${name%.*}.$(printf %02d $((10#${name##*.} + 1)))
+        sed -i "s/def version = \"$name\"/def version = \"$next\"/; s/ext.termuxX11VersionCode = $code/ext.termuxX11VersionCode = $((code + 1))/" "$file"
+        git config user.name 'github-actions[bot]'
+        git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+        git commit -m "chore(release): v$next" "$file"
+        git tag "v$next"
+        git push --atomic origin HEAD:master "v$next"
+        # A push made with the workflow token does not start other workflows
+        gh workflow run debug_build.yml --ref "v$next"

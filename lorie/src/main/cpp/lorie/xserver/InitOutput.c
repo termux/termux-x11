@@ -1386,6 +1386,7 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
             LorieBuffer_setRgbaContent(priv->buffer);
         }
 
+        check(desc.width < width || desc.height < height, "DRI3: AHardwareBuffer %ux%u is smaller than pixmap %ux%u", desc.width, desc.height, width, height);
         screen->ModifyPixmapHeader(pixmap, width, height, 0, 0, desc.stride * 4, NULL);
         if (lorieServerDebugEnabled)
             log(INFO, "DRI3: imported AHardwareBuffer, modifier %llu, %ux%u stride %u", (unsigned long long) modifier, desc.width, desc.height, desc.stride);

@@ -701,6 +701,8 @@ public class LorieView extends FrameLayout implements InputStub {
     @Override
     public boolean dispatchKeyEventPreIme(KeyEvent event) {
         if (imeBuggyKeys.contains(event.getKeyCode())) {
+            keyReleaseHandler.removeMessages(event.getKeyCode());
+
             // IME does not handle/send events for some keys correctly correctly.
             // So we should send key release manually in the case if IME will not send it...
             // I.e. in the case of CTRL+Backspace IME does not send Backspace release event.

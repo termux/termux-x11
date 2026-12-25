@@ -931,7 +931,7 @@ public class MainActivity extends AppCompatActivity {
             parent.removeView(pager);
             parent.addView(pager, 0);
             if (mExtraKeys != null)
-                mExtraKeys.unsetSpecialKeys();
+                mExtraKeys.resetSpecialKeys();
         }
 
         setTerminalToolbarViewLayout();
@@ -1345,7 +1345,7 @@ public class MainActivity extends AppCompatActivity {
             if (!connected)
                 setCapturingEnabled(false);
             else if (mExtraKeys != null)
-                mExtraKeys.unsetSpecialKeys();
+                mExtraKeys.resetSpecialKeys();
 
             // A picture-in-picture window has nothing to show without a client, and there is no way
             // back to the normal size from it, so the window is closed.

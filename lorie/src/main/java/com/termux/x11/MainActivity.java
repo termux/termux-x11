@@ -553,8 +553,8 @@ public class MainActivity extends AppCompatActivity {
         // availableRect only excludes the IME when Reseed is on, so clamp against it unconditionally too.
         result.bottom = Math.min(result.bottom, sharedParent.getHeight() - imeHeight);
 
-        // With adjustHeightForEK on, availableRect already excludes the bar's own space.
-        if (pager.getVisibility() == View.VISIBLE && !prefs.adjustHeightForEK.get()) {
+        // A bar reserving its own space is already excluded from availableRect.
+        if (pager.getVisibility() == View.VISIBLE && !isPagerReservingSpace()) {
             // getLayoutParams() is up to date immediately; getWidth()/getHeight() lag until the next layout pass.
             int barThickness = ((FrameLayout.LayoutParams) pager.getLayoutParams()).height;
             switch (getPagerPosition()) {
@@ -986,11 +986,9 @@ public class MainActivity extends AppCompatActivity {
             }
             pager.setLayoutParams(layoutParams);
 
-            // A bar tied to the keyboard follows the screen reseeding of the keyboard itself, so that
-            // the screen either keeps its size or is never covered by the bar.
-            boolean adjustHeight = prefs.hideEKBarWithoutIme.get()
-                    ? imeShown && prefs.Reseed.get() : prefs.adjustHeightForEK.get();
-            ekbarContentInset = adjustHeight && showNow ? layoutParams.height : 0;
+            // A bar which is only being animated away with the keyboard gives its space up at once.
+            boolean leaving = prefs.hideEKBarWithoutIme.get() && !imeShown;
+            ekbarContentInset = showNow && !leaving && isPagerReservingSpace() ? layoutParams.height : 0;
             applyContentInsets();
             makeSureHelpersAreVisibleAndInScreenBounds();
         });
@@ -1068,8 +1066,14 @@ public class MainActivity extends AppCompatActivity {
         getTerminalToolbarViewPager().setAlpha(getPagerAlpha());
     }
 
+    // A bar tied to the keyboard follows the screen reseeding of the keyboard itself, so that
+    // the screen either keeps its size or is never covered by the bar.
+    private boolean isPagerReservingSpace() {
+        return prefs.hideEKBarWithoutIme.get() ? prefs.Reseed.get() : prefs.adjustHeightForEK.get();
+    }
+
     private float getPagerAlpha() {
-        return isInPictureInPictureMode ? 0.f : prefs.adjustHeightForEK.get() ? 1.f : ((float) prefs.opacityEKBar.get())/100;
+        return isInPictureInPictureMode ? 0.f : isPagerReservingSpace() ? 1.f : ((float) prefs.opacityEKBar.get())/100;
     }
 
     public void toggleExtraKeys(boolean visible, boolean saveState) {

@@ -282,7 +282,10 @@ void handleLorieEvents(int fd, __unused int ready, __unused void *ignored) {
     if (ready & X_NOTIFY_ERROR) {
         InputThreadUnregisterDev(fd);
         close(fd);
-        conn_fd = -1;
+        // A connection which was replaced by a new one has nothing left to clean up.
+        if (!__sync_bool_compare_and_swap(&conn_fd, fd, -1))
+            return;
+
         lorieEnableClipboardSync(FALSE);
         QueueWorkProc(+[](__unused ClientPtr pClient, __unused void *closure) -> Bool {
             lorieReleaseAllKeys();
@@ -598,8 +601,14 @@ int lorieCreateXConnection(void) {
     int client[2];
     socketpair(AF_UNIX, SOCK_STREAM, 0, client);
     QueueWorkProc(+[](__unused ClientPtr pClient, void *closure) -> Bool {
+        int old = conn_fd;
         InputThreadRegisterDev((int) (int64_t) closure, handleLorieEvents, nullptr);
         conn_fd = (int) (int64_t) closure;
+        if (old != -1) {
+            lorieReleaseAllKeys();
+            // The input thread owns the descriptor, it closes it on the hangup caused by this.
+            shutdown(old, SHUT_RDWR);
+        }
         lorieActivityConnected();
         return TRUE;
     }, nullptr, (void*) (int64_t) client[1]);

@@ -212,7 +212,7 @@ error:
     return -1;
 }
 
-static void ashv_check_pid()
+static void ashv_check_pid(void)
 {
 	pid_t mypid = getpid();
 	if (ashv_pid_setup == 0) {
@@ -492,7 +492,7 @@ void* shmat(int shmid, void const* shmaddr, int shmflg)
 #ifdef ANDROID_LINUX_SHM
     if (syscall_supported) {
 #ifndef SYS_ipc
-        return (void *)syscall(SYS_shmat, shmid, shmaddr, shmflg);
+        return (void *)(intptr_t)syscall(SYS_shmat, shmid, shmaddr, shmflg);
 #else
         unsigned long ret;
         ret = syscall(SYS_ipc, IPCOP_shmat, shmid, shmflg, &shmaddr, shmaddr);

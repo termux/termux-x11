@@ -41,3 +41,12 @@ diff --git a/src/Xrm.c b/src/Xrm.c
      }
      return db;
  }
+@@ -897,7 +902,7 @@ static void PutEntry(
+ 		    /* bump to loose table, if any */
+ 		    table = *(prev = &table->next);
+ 		    if (!table || table->name != q ||
+-			!quarks[2] != table->leaf)
++			(!quarks[2]) != table->leaf)
+ 			break; /* not found */
+ 		}
+ 	    }

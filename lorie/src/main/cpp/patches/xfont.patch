@@ -1,0 +1,26 @@
+diff --git a/src/bitmap/bitscale.c b/src/bitmap/bitscale.c
+--- a/src/bitmap/bitscale.c
++++ b/src/bitmap/bitscale.c
+@@ -1511,7 +1511,7 @@ BitmapScaleBitmaps(FontPtr pf,          /* scaled font */
+ 
+     bitmapFont->bitmaps = calloc(1, bytestoalloc);
+     if (!bitmapFont->bitmaps) {
+- fprintf(stderr, "Error: Couldn't allocate bitmaps (%d)\n", bytestoalloc);
++ fprintf(stderr, "Error: Couldn't allocate bitmaps (%zu)\n", bytestoalloc);
+ 	goto bail;
+     }
+ 
+diff --git a/src/bitmap/pcfread.c b/src/bitmap/pcfread.c
+--- a/src/bitmap/pcfread.c
++++ b/src/bitmap/pcfread.c
+@@ -597,8 +597,8 @@ pcfReadFont(FontPtr pFont, FontFilePtr file,
+ 		glyphBytes < 0 ||
+ 		glyphBytes > sizebitmaps - (int)offsets[i]) {
+ 		pcfError("pcfReadFont(): bitmap offset/size out of bounds "
+-			 "(offset %u, size %d, total %d)\n",
+-			 offsets[i], glyphBytes, sizebitmaps);
++			 "(offset %lu, size %d, total %d)\n",
++			 (unsigned long) offsets[i], glyphBytes, sizebitmaps);
+ 		goto Bail;
+ 	    }
+ 	}

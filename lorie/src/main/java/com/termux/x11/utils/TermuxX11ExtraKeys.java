@@ -125,6 +125,13 @@ public class TermuxX11ExtraKeys implements ExtraKeysView.IExtraKeysView {
             mExtraKeysView.reload();
     }
 
+    /** Releases the special keys and unlocks their buttons. */
+    public void resetSpecialKeys() {
+        unsetSpecialKeys();
+        if (mExtraKeysView != null)
+            mExtraKeysView.resetSpecialButtons();
+    }
+
     public void unsetSpecialKeys() {
         if (mExtraKeysView == null)
             return;

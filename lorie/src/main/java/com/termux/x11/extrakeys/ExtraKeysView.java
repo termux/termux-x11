@@ -473,6 +473,13 @@ public final class ExtraKeysView extends GridLayout {
         }
     }
 
+    public void resetSpecialButtons() {
+        for (SpecialButtonState state : mSpecialButtons.values()) {
+            state.setIsLocked(false);
+            state.setIsActive(false);
+        }
+    }
+
     public void startScheduledExecutors(View view, ExtraKeyButton buttonInfo, Button button) {
         stopScheduledExecutors();
         mLongPressCount = 0;

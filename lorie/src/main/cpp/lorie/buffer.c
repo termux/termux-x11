@@ -22,9 +22,11 @@
 #include <EGL/eglext.h>
 #include <GLES2/gl2.h>
 #include <GLES2/gl2ext.h>
+#include <android/log.h>
 #include <android/sharedmem.h>
 #include "list.h"
 #include "buffer.h"
+#include "drm_fourcc.h"
 
 // libEGL exports this only since API 26, weak so the library still loads below that.
 __attribute__((weak)) EGLClientBuffer eglGetNativeClientBufferANDROID(const struct AHardwareBuffer* buffer);
@@ -424,10 +426,168 @@ __LIBC_HIDDEN__ void LorieBuffer_recvHandleFromUnixSocket(int socketFd, LorieBuf
     *outBuffer = ret;
 }
 
+enum { FD_IMPORT_NONE, FD_IMPORT_EGL };
+static int fdImport = FD_IMPORT_NONE;
+
+static bool isDmabuf(int fd) {
+    char path[32], target[64] = {0};
+    snprintf(path, sizeof(path), "/proc/self/fd/%d", fd);
+    return readlink(path, target, sizeof(target) - 1) > 0 && strstr(target, "dmabuf");
+}
+
+// The flattened AHardwareBuffer as it travels over a unix socket
+typedef struct {
+    char data[4096];
+    ssize_t size;
+    int fds[16], count;
+} WireBuffer;
+
+static bool flattenBuffer(AHardwareBuffer* buffer, WireBuffer* wire) {
+    int sockets[2];
+    char control[CMSG_SPACE(sizeof(wire->fds))] = {0};
+    struct iovec iov = { .iov_base = wire->data, .iov_len = sizeof(wire->data) };
+    struct msghdr message = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+
+    if (!__builtin_available(android 26, *))
+        return false;
+
+    wire->size = -1;
+    wire->count = 0;
+    if (socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets))
+        return false;
+
+    if (!AHardwareBuffer_sendHandleToUnixSocket(buffer, sockets[0]))
+        wire->size = recvmsg(sockets[1], &message, MSG_DONTWAIT);
+
+    struct cmsghdr* header = wire->size > 0 ? CMSG_FIRSTHDR(&message) : NULL;
+    if (header && header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS) {
+        wire->count = (int) ((header->cmsg_len - CMSG_LEN(0)) / sizeof(int));
+        memcpy(wire->fds, CMSG_DATA(header), wire->count * sizeof(int));
+    }
+
+    close(sockets[0]);
+    close(sockets[1]);
+    return wire->count > 0;
+}
+
+static void closeWire(WireBuffer* wire) {
+    for (int i = 0; i < wire->count; i++)
+        close(wire->fds[i]);
+    wire->count = 0;
+}
+
+static int dmabufOfBuffer(AHardwareBuffer* buffer) {
+    WireBuffer wire;
+    int fd = -1;
+    if (!flattenBuffer(buffer, &wire))
+        return -1;
+
+    for (int i = 0; i < wire.count && fd < 0; i++)
+        if (isDmabuf(wire.fds[i]))
+            fd = dup(wire.fds[i]);
+
+    closeWire(&wire);
+    return fd;
+}
+
+static EGLImage importDmabuf(int fd, int stride, int height, off_t offset, uint32_t fourcc) {
+    const EGLint attributes[] = {
+            EGL_WIDTH, stride, EGL_HEIGHT, height, EGL_LINUX_DRM_FOURCC_EXT, (EGLint) fourcc,
+            EGL_DMA_BUF_PLANE0_FD_EXT, fd, EGL_DMA_BUF_PLANE0_OFFSET_EXT, (EGLint) offset,
+            EGL_DMA_BUF_PLANE0_PITCH_EXT, stride * 4, EGL_NONE };
+    EGLImage image = eglCreateImageKHR(eglGetCurrentDisplay(), EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, NULL, attributes);
+    if (!image)
+        eglGetError();
+    return image;
+}
+
+static EGLImage importFd(LorieBuffer* buffer) {
+    uint32_t fourcc = buffer->desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_XBGR8888;
+    return importDmabuf(buffer->fd, buffer->desc.stride, buffer->desc.height, buffer->offset, fourcc);
+}
+
+#define PROBE_SIZE 64
+#define PROBE_PIXEL(x, y) (0xFF000000u | ((uint32_t) (x) << 8) | (uint32_t) (y) | 0x00A50000u)
+
+// Reads the image back through the GPU and compares it with the probe pattern, destroys the image
+static bool imageShowsProbe(EGLImage image) {
+    const int points[][2] = { {1, 0}, {0, 1}, {PROBE_SIZE - 1, PROBE_SIZE - 1} };
+    GLuint texture = 0, fbo = 0;
+    bool shows = false;
+    if (!image)
+        return false;
+
+    glGenTextures(1, &texture);
+    glBindTexture(GL_TEXTURE_2D, texture);
+    glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+    glGenFramebuffers(1, &fbo);
+    glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    if (glGetError() == GL_NO_ERROR && glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+        shows = true;
+        for (int i = 0; i < 3 && shows; i++) {
+            uint32_t pixel = 0;
+            glReadPixels(points[i][0], points[i][1], 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, &pixel);
+            shows = (pixel & 0xFFFFFF) == (PROBE_PIXEL(points[i][0], points[i][1]) & 0xFFFFFF);
+        }
+    }
+
+    glBindFramebuffer(GL_FRAMEBUFFER, 0);
+    glDeleteFramebuffers(1, &fbo);
+    glDeleteTextures(1, &texture);
+    eglDestroyImageKHR(eglGetCurrentDisplay(), image);
+    while (glGetError() != GL_NO_ERROR);
+    return shows;
+}
+
+__LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
+    if (__builtin_available(android 26, *)) {
+        AHardwareBuffer* probe = NULL;
+        AHardwareBuffer_Desc desc = { .width = PROBE_SIZE, .height = PROBE_SIZE, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+                .usage = AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN | AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE };
+        uint32_t* pixels = NULL;
+        int fd = -1;
+
+        fdImport = FD_IMPORT_NONE;
+        if (AHardwareBuffer_allocate(&desc, &probe))
+            return;
+
+        AHardwareBuffer_describe(probe, &desc);
+        if (!AHardwareBuffer_lock(probe, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, (void**) &pixels)) {
+            for (int y = 0; y < PROBE_SIZE; y++)
+                for (int x = 0; x < PROBE_SIZE; x++)
+                    pixels[y * desc.stride + x] = PROBE_PIXEL(x, y);
+            AHardwareBuffer_unlock(probe, NULL);
+            fd = dmabufOfBuffer(probe);
+        }
+
+        if (fd >= 0) {
+            if (imageShowsProbe(importDmabuf(fd, (int) desc.stride, PROBE_SIZE, 0, DRM_FORMAT_XBGR8888)))
+                fdImport = FD_IMPORT_EGL;
+            close(fd);
+        }
+
+        AHardwareBuffer_release(probe);
+    }
+    __android_log_print(ANDROID_LOG_DEBUG, "LorieNative", "dma-buf import: %s", fdImport == FD_IMPORT_EGL ? "EGL" : "none, copying");
+}
+
+__LIBC_HIDDEN__ bool LorieBuffer_canImport(LorieBuffer* buffer) {
+    // Mali takes only pitches which are multiple of 64 bytes
+    return buffer && buffer->desc.type == LORIEBUFFER_FD && fdImport != FD_IMPORT_NONE && !(buffer->desc.stride % 16) && isDmabuf(buffer->fd);
+}
+
+__LIBC_HIDDEN__ bool LorieBuffer_needsUpload(LorieBuffer* buffer) {
+    return buffer && buffer->desc.type == LORIEBUFFER_FD && !buffer->image;
+}
+
 __LIBC_HIDDEN__ void LorieBuffer_attachToGL(LorieBuffer* buffer) {
     const EGLint imageAttributes[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
     if (!eglGetCurrentDisplay() || !buffer)
         return;
+
+    if (buffer->image == NULL && LorieBuffer_canImport(buffer))
+        buffer->image = importFd(buffer);
 
     if (buffer->image == NULL && buffer->desc.buffer && eglGetNativeClientBufferANDROID)
         buffer->image = eglCreateImageKHR(eglGetCurrentDisplay(), EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, eglGetNativeClientBufferANDROID(buffer->desc.buffer), imageAttributes);
@@ -466,7 +626,7 @@ __LIBC_HIDDEN__ void LorieBuffer_bindTexture(LorieBuffer *buffer) {
 }
 
 __LIBC_HIDDEN__ void LorieBuffer_uploadRows(LorieBuffer *buffer, int y1, int y2) {
-    if (!buffer || buffer->desc.type != LORIEBUFFER_FD)
+    if (!LorieBuffer_needsUpload(buffer))
         return;
 
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y1, buffer->desc.stride, y2 - y1, buffer->desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM ? GL_BGRA_EXT : GL_RGBA, GL_UNSIGNED_BYTE, (uint32_t*) buffer->desc.data + (size_t) y1 * buffer->desc.stride);

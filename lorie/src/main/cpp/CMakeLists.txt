@@ -19,6 +19,14 @@ include(CheckTypeSize)
 # The NDK ships its own Python, python3/bin/python3 or python3/python.exe on Windows; any other one is a fallback
 find_program(PYTHON NAMES python3 python PATHS "${ANDROID_TOOLCHAIN_ROOT}/python3/bin" "${ANDROID_TOOLCHAIN_ROOT}/python3" NO_DEFAULT_PATH)
 find_program(PYTHON NAMES python3 python REQUIRED)
+if (CMAKE_HOST_WIN32)
+    include(FetchContent)
+    FetchContent_Declare(winflexbison
+            URL https://github.com/lexxmark/winflexbison/releases/download/v2.5.26/win_flex_bison-2.5.26.zip
+            URL_HASH SHA256=d6b348e63ef2a1101298ace92f70db4ce917af9ac85afd4e822bea9aa7f9e18a)
+    FetchContent_MakeAvailable(winflexbison)
+    set(BISON_EXECUTABLE "${winflexbison_SOURCE_DIR}/win_bison.exe")
+endif ()
 find_package(BISON REQUIRED)
 
 # On Windows it finds the patch of Git for Windows

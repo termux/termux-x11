@@ -16,10 +16,12 @@
 #include <sys/ioctl.h>
 #include <libgen.h>
 #include <cerrno>
+#include <cmath>
+#include <cstdlib>
 extern "C" {
-#include <globals.h>
 #define class lorie_reserved_class
 #define public lorie_reserved_public
+#include <globals.h>
 #include <xkbsrv.h>
 #include <inpututils.h>
 #include <randrstr.h>

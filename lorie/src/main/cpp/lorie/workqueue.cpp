@@ -1,12 +1,15 @@
+#include <cmath>
 #include <cstdlib>
 #include <cstddef>
 #include <pthread.h>
 
 extern "C" {
 #include <dix-config.h>
+#define class lorie_reserved_class
 #include <misc.h>
 #include <dix.h>
 #include <dixstruct.h>
+#undef class
 
 extern WorkQueuePtr workQueue;
 }

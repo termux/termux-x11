@@ -17,7 +17,11 @@ on:
 
 permissions:
   contents: write
-  
+
+concurrency:
+  group: ${{ (github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v')) && 'build-master' || github.run_id }}
+  queue: max
+
 jobs:
   build:
     name: "Build"

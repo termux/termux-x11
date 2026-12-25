@@ -1,0 +1,42 @@
+name: Dependabot merge
+
+on:
+  pull_request:
+    branches:
+      - master
+    paths:
+      - 'gradle/**'
+      - 'gradlew*'
+      - '**.gradle'
+      - '.github/workflows/**'
+
+# pull_request caps the token at read-only for forks, and Dependabot runs start read-only too.
+# Unlike a fork, a Dependabot branch lives in this repository, so the permissions below do apply.
+permissions:
+  actions: read
+  checks: read
+  contents: write
+  pull-requests: write
+
+jobs:
+  merge:
+    name: "Dependabot merge"
+    if: github.actor == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - name: Merge after a successful build
+      env:
+        GH_REPO: ${{ github.repository }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        PR_URL: ${{ github.event.pull_request.html_url }}
+        PR_TITLE: ${{ github.event.pull_request.title }}
+        GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      run: |
+        if [[ "$PR_TITLE" =~ from\ v?([0-9]+)[^\ ]*\ to\ v?([0-9]+) && "${BASH_REMATCH[1]}" == "${BASH_REMATCH[2]}" ]]; then
+          until run=$(gh run list --workflow debug_build.yml --event pull_request --commit "$HEAD_SHA" --json databaseId --jq '.[0].databaseId // empty') && [[ -n "$run" ]]; do
+            sleep 10
+          done
+          gh run watch "$run" --exit-status
+          gh pr merge --rebase --match-head-commit "$HEAD_SHA" "$PR_URL"
+        fi

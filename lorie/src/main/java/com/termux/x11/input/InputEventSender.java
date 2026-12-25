@@ -259,6 +259,12 @@ public final class InputEventSender {
 
         if ((e.getFlags() & KeyEvent.FLAG_CANCELED) == KeyEvent.FLAG_CANCELED) {
             android.util.Log.d("KeyEvent", "We've got key event with FLAG_CANCELED, it will not be consumed. Details: " + e);
+            // Release what X has seen pressed, or it autorepeats forever.
+            if (!pressed) {
+                mPressedTextKeys.remove(keyCode);
+                if (mPressedKeys.remove(keyCode))
+                    mInjector.sendKeyEvent(e.getScanCode(), keyCode, false);
+            }
             return true;
         }
 
@@ -290,6 +296,9 @@ public final class InputEventSender {
         if (!preferScancodes) {
             if (pressed && unicode != 0 && no_modifiers) {
                 mPressedTextKeys.add(keyCode);
+                if (mPressedKeys.remove(keyCode))
+                    mInjector.sendKeyEvent(e.getScanCode(), keyCode, false);
+
                 String text = composeText(unicode);
                 if (text.isEmpty())
                     return true;
@@ -339,9 +348,10 @@ public final class InputEventSender {
         if (e.getRepeatCount() > 0 && mPressedKeys.contains(keyCode))
             return true;
 
-        if (pressed)
+        if (pressed) {
+            mPressedTextKeys.remove(keyCode);
             mPressedKeys.add(keyCode);
-        else
+        } else
             mPressedKeys.remove(keyCode);
 
         if (keyCode == KEYCODE_ESCAPE && !pressed && e.hasNoModifiers())

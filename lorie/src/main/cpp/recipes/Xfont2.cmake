@@ -67,3 +67,4 @@ target_compile_options(Xfont2 PRIVATE
         "-DNOFILES_MAX=512")
 target_include_directories(Xfont2 PRIVATE "libxfont" "libxfont/include" "libfontenc/include")
 target_link_libraries(Xfont2 PUBLIC xorgproto)
+target_apply_patch(Xfont2 "${CMAKE_CURRENT_SOURCE_DIR}/libxfont" "${CMAKE_CURRENT_SOURCE_DIR}/patches/xfont.patch")

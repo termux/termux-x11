@@ -760,7 +760,7 @@ public class LorieView extends FrameLayout implements InputStub {
         // with an empty string, or the request is left unresolved.
         sendClipboardEvent(mNativeContext, text.getBytes(UTF_8));
         if (!text.isEmpty())
-            Log.d("CLIP", "sending clipboard contents: " + text);
+            Log.d("CLIP", "sending clipboard contents (" + text.length() + " chars)");
     }
 
     public void handleClipboardChange() {

@@ -440,7 +440,7 @@ void handleLorieEvents(int fd, __unused int ready, __unused void *ignored) {
                 break;
             case EVENT_CLIPBOARD_SEND: {
                 char *data = (char*) calloc(1, e.clipboardSend.count + 1);
-                recv(conn_fd, data, e.clipboardSend.count, MSG_WAITALL);
+                recv(fd, data, e.clipboardSend.count, MSG_WAITALL);
                 data[e.clipboardSend.count] = 0;
                 QueueWorkProc(+[](__unused ClientPtr pClient, void *closure) -> Bool {
                     // This must be done only on X server thread.

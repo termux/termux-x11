@@ -426,7 +426,7 @@ __LIBC_HIDDEN__ void LorieBuffer_recvHandleFromUnixSocket(int socketFd, LorieBuf
     *outBuffer = ret;
 }
 
-enum { FD_IMPORT_NONE, FD_IMPORT_EGL };
+enum { FD_IMPORT_NONE, FD_IMPORT_EGL, FD_IMPORT_SWAP };
 static int fdImport = FD_IMPORT_NONE;
 
 static bool isDmabuf(int fd) {
@@ -501,7 +501,73 @@ static EGLImage importDmabuf(int fd, int stride, int height, off_t offset, uint3
     return image;
 }
 
+// An AHardwareBuffer of the given layout whose handle has its dma-buf replaced with fd
+static AHardwareBuffer* wrapDmabuf(int fd, int stride, int height) {
+    AHardwareBuffer_Desc desc = { .width = stride, .height = height, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
+            .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE };
+    AHardwareBuffer *shell = NULL, *wrapped = NULL;
+    WireBuffer wire;
+    int sockets[2], replaced = 0;
+
+    if (!__builtin_available(android 26, *))
+        return NULL;
+
+    if (AHardwareBuffer_allocate(&desc, &shell))
+        return NULL;
+
+    AHardwareBuffer_describe(shell, &desc);
+    bool flattened = (int) desc.stride == stride && flattenBuffer(shell, &wire);
+    // The received buffer keeps the id of the shell, so this copy of it has to be gone first
+    AHardwareBuffer_release(shell);
+    if (!flattened)
+        return NULL;
+
+    for (int i = 0; i < wire.count; i++)
+        if (isDmabuf(wire.fds[i])) {
+            close(wire.fds[i]);
+            wire.fds[i] = dup(fd);
+            replaced++;
+        }
+
+    if (replaced == 1 && !socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)) {
+        char control[CMSG_SPACE(sizeof(wire.fds))] = {0};
+        struct iovec iov = { .iov_base = wire.data, .iov_len = wire.size };
+        struct msghdr message = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control, .msg_controllen = CMSG_SPACE(wire.count * sizeof(int)) };
+        struct cmsghdr* header = CMSG_FIRSTHDR(&message);
+        header->cmsg_level = SOL_SOCKET;
+        header->cmsg_type = SCM_RIGHTS;
+        header->cmsg_len = CMSG_LEN(wire.count * sizeof(int));
+        memcpy(CMSG_DATA(header), wire.fds, wire.count * sizeof(int));
+        if (sendmsg(sockets[0], &message, 0) != wire.size || AHardwareBuffer_recvHandleFromUnixSocket(sockets[1], &wrapped))
+            wrapped = NULL;
+        close(sockets[0]);
+        close(sockets[1]);
+    }
+
+    closeWire(&wire);
+    return wrapped;
+}
+
+// Imports fd through an AHardwareBuffer carrying it
+static EGLImage importWrappedDmabuf(int fd, int stride, int height) {
+    const EGLint attributes[] = { EGL_IMAGE_PRESERVED_KHR, EGL_TRUE, EGL_NONE };
+    AHardwareBuffer* wrapped = wrapDmabuf(fd, stride, height);
+    EGLImage image = NULL;
+    if (!wrapped || !eglGetNativeClientBufferANDROID)
+        return NULL;
+
+    image = eglCreateImageKHR(eglGetCurrentDisplay(), EGL_NO_CONTEXT, EGL_NATIVE_BUFFER_ANDROID, eglGetNativeClientBufferANDROID(wrapped), attributes);
+    if (!image)
+        eglGetError();
+    if (__builtin_available(android 26, *))
+        AHardwareBuffer_release(wrapped);
+    return image;
+}
+
 static EGLImage importFd(LorieBuffer* buffer) {
+    if (fdImport == FD_IMPORT_SWAP)
+        return buffer->offset ? NULL : importWrappedDmabuf(buffer->fd, buffer->desc.stride, buffer->desc.height);
+
     uint32_t fourcc = buffer->desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_XBGR8888;
     return importDmabuf(buffer->fd, buffer->desc.stride, buffer->desc.height, buffer->offset, fourcc);
 }
@@ -564,12 +630,14 @@ __LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
         if (fd >= 0) {
             if (imageShowsProbe(importDmabuf(fd, (int) desc.stride, PROBE_SIZE, 0, DRM_FORMAT_XBGR8888)))
                 fdImport = FD_IMPORT_EGL;
+            else if (imageShowsProbe(importWrappedDmabuf(fd, (int) desc.stride, PROBE_SIZE)))
+                fdImport = FD_IMPORT_SWAP;
             close(fd);
         }
 
         AHardwareBuffer_release(probe);
     }
-    __android_log_print(ANDROID_LOG_DEBUG, "LorieNative", "dma-buf import: %s", fdImport == FD_IMPORT_EGL ? "EGL" : "none, copying");
+    __android_log_print(ANDROID_LOG_DEBUG, "LorieNative", "dma-buf import: %s", fdImport == FD_IMPORT_EGL ? "EGL" : fdImport == FD_IMPORT_SWAP ? "AHardwareBuffer" : "none, copying");
 }
 
 __LIBC_HIDDEN__ bool LorieBuffer_canImport(LorieBuffer* buffer) {
@@ -638,6 +706,9 @@ __LIBC_HIDDEN__ unsigned int LorieBuffer_getGLTextureId(LorieBuffer *buffer) {
 
 __LIBC_HIDDEN__ bool LorieBuffer_isRgba(LorieBuffer *buffer) {
     const LorieBuffer_Desc *desc = LorieBuffer_description(buffer);
+    // A wrapped dma-buf is sampled as RGBA whatever it holds
+    if (buffer && buffer->image && desc->type == LORIEBUFFER_FD && fdImport == FD_IMPORT_SWAP)
+        return desc->format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM;
     return desc->format != AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM && !desc->rgbaContent;
 }
 

@@ -347,7 +347,7 @@ public class MainActivity extends AppCompatActivity {
         lorieParent.setOnTouchListener((v, e) -> {
             // Avoid batched MotionEvent objects and reduce potential latency.
             // For reference: https://developer.android.com/develop/ui/views/touch-and-input/stylus-input/advanced-stylus-features#rendering.
-            if (e.getAction() == MotionEvent.ACTION_DOWN)
+            if (SDK_INT < VERSION_CODES.R && e.getAction() == MotionEvent.ACTION_DOWN)
                 lorieParent.requestUnbufferedDispatch(e);
 
             return mInputHandler.handleTouchEvent(lorieParent, lorieView, e);

@@ -295,6 +295,7 @@ bool Renderer::initGl() {
     glActiveTexture(GL_TEXTURE0);
     glGenTextures(1, &cursorTexture);
     glGenFramebuffers(1, &cursorFbo);
+    LorieBuffer_detectFdImport();
     return true;
 }
 
@@ -945,7 +946,8 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
 
     LorieBuffer_bindTexture(buffer);
     if (desc->type == LORIEBUFFER_FD) {
-        uploadDamagedRows(buffer);
+        if (LorieBuffer_needsUpload(buffer))
+            uploadDamagedRows(buffer);
         xfactor = (float) desc->width/(float) desc->stride;
     }
     drawRegion(0, -1.f, -1.f, 1.f, 1.f,
@@ -955,7 +957,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
                LorieBuffer_isRgba(buffer));
     // glTexSubImage2D reads the pixels before it returns, so an fd-backed root is free for the X server
     // right after the upload and there is nothing to wait for. Other buffers are read by the GPU directly.
-    fence = desc->type == LORIEBUFFER_FD ? EGL_NO_SYNC_KHR : eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
+    fence = LorieBuffer_needsUpload(buffer) ?EGL_NO_SYNC_KHR :eglCreateSyncKHR(egl_display, EGL_SYNC_FENCE_KHR, nullptr);
     glFlush();
 
     // Wait until root window drawing is finished before giving control back to X server

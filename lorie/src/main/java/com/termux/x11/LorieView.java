@@ -439,6 +439,12 @@ public class LorieView extends FrameLayout implements InputStub {
         updateViewport();
     }
 
+    /** Drops the layers a dead X server has left under the cursor surface. */
+    void recreateCursorSurface() {
+        removeView(cursorView);
+        addView(cursorView);
+    }
+
     private void placeCursor() {
         if (mNativeContext == 0 || inputSourceWidth <= 0.f || inputSourceHeight <= 0.f || !getCursorState(mNativeContext, cursorState))
             return;

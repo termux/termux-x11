@@ -277,7 +277,6 @@ static Bool handleTouchEvent(__unused ClientPtr pClient, void *closure) {
 void handleLorieEvents(int fd, __unused int ready, __unused void *ignored) {
     ValuatorMask mask;
     lorieEvent e = {0};
-    valuator_mask_zero(&mask);
 
     if (ready & X_NOTIFY_ERROR) {
         InputThreadUnregisterDev(fd);
@@ -295,6 +294,7 @@ void handleLorieEvents(int fd, __unused int ready, __unused void *ignored) {
 
     again:
     if (read(fd, &e, sizeof(e)) == sizeof(e)) {
+        valuator_mask_zero(&mask);
         switch(e.type) {
             case EVENT_SCREEN_SIZE: {
                 auto *copy = (lorieEvent*) calloc(1, sizeof(lorieEvent) + e.screenSize.name_size + 1);

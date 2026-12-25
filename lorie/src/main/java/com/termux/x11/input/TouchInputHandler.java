@@ -302,7 +302,7 @@ public class TouchInputHandler {
     }
 
     private void sendScrollEvent(MotionEvent event) {
-        float factor = mInjector.invertScrolling ? 100 : -100;
+        float factor = mInjector.invertScrolling ? 120 : -120;
         mInjector.sendMouseWheelEvent(factor * event.getAxisValue(MotionEvent.AXIS_HSCROLL), factor * event.getAxisValue(MotionEvent.AXIS_VSCROLL));
     }
 

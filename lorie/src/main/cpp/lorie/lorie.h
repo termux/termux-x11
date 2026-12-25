@@ -173,7 +173,7 @@ struct lorie_renderer_state {
     volatile uint8_t drawRequested;
 
     /* Rows of the fd-backed root window changed since the renderer uploaded them, one bit per row */
-    uint64_t damagedRows[32768 / 64];
+    uint64_t damagedRows[32768 / 64] __attribute__((aligned(8)));
 
     /* Renderer is waiting for `lock`, the X server hands it over when the current request is done */
     volatile uint32_t rendererWaiting;
@@ -347,6 +347,8 @@ struct Renderer : lorie_renderer_state {
 extern "C" {
 #endif
 
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wc99-designator"
 static int android_to_linux_keycode[338] = {
         [ 3   /* ANDROID_KEYCODE_HOME */] = KEY_HOMEPAGE,
         [ 4   /* ANDROID_KEYCODE_BACK */] = KEY_ESC,
@@ -549,6 +551,7 @@ static int android_to_linux_keycode[338] = {
         [ 336  /* ANDROID_KEYCODE_F23 */] = KEY_F23,
         [ 337  /* ANDROID_KEYCODE_F24 */] = KEY_F24,
 };
+#pragma clang diagnostic pop
 
 #ifdef __cplusplus
 }

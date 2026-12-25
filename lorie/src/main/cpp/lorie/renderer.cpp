@@ -845,7 +845,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
         *waitingForBuffers = true;
     pthread_spin_unlock(&bufferLock);
     if (!buffer) {
-        log("Buffer %llu not found", rootWindowTextureID);
+        log("Buffer %llu not found", (unsigned long long) rootWindowTextureID);
         return;
     }
 
@@ -856,7 +856,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     if (!expectedW || !expectedH || desc->height != expectedH ||
         (desc->width != alignedExpectedW && desc->width != expectedW)) {
         log("Buffer %llu is not of expected size, expecting %dx%d or %dx%d, got %dx%d",
-            rootWindowTextureID, alignedExpectedW, expectedH, expectedW, expectedH,
+            (unsigned long long) rootWindowTextureID, alignedExpectedW, expectedH, expectedW, expectedH,
             desc->width, desc->height);
         // Otherwise rendererShouldWait sees drawRequested or a pending cursor update and busy-spins
         // retrying this same mismatch instead of waiting for the buffer of the requested size.

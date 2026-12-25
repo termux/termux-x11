@@ -19,7 +19,7 @@
             android:roundIcon="@mipmap/lorie_ic_launcher_round"
             android:label="@string/lorie_app_name"
             android:theme="@style/LorieAppTheme"
-            android:launchMode="singleInstance"
+            android:documentLaunchMode="intoExisting"
             android:supportsPictureInPicture="true"
             android:configChanges="fontScale|orientation|screenSize|keyboard|keyboardHidden|layoutDirection|locale|mcc|mnc|navigation|screenLayout|touchscreen|uiMode|smallestScreenSize|density"
             android:resizeableActivity="true"
@@ -50,6 +50,7 @@
             android:excludeFromRecents="true"
             android:name=".LoriePreferences"
             android:taskAffinity=".LoriePreferences"
+            android:launchMode="singleTask"
             android:supportsPictureInPicture="false"
             android:resizeableActivity="true"
             android:exported="true">

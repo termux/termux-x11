@@ -16,7 +16,9 @@ include(CheckSymbolExists)
 include(CheckFunctionExists)
 include(CheckTypeSize)
 
-find_package(Python3 REQUIRED)
+# The NDK ships its own Python, python3/bin/python3 or python3/python.exe on Windows; any other one is a fallback
+find_program(PYTHON NAMES python3 python PATHS "${ANDROID_TOOLCHAIN_ROOT}/python3/bin" "${ANDROID_TOOLCHAIN_ROOT}/python3" NO_DEFAULT_PATH)
+find_program(PYTHON NAMES python3 python REQUIRED)
 find_package(BISON REQUIRED)
 
 # On Windows it finds the patch of Git for Windows

@@ -948,6 +948,8 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     if (desc->type == LORIEBUFFER_FD) {
         if (LorieBuffer_needsUpload(buffer))
             uploadDamagedRows(buffer);
+        else
+            LorieBuffer_waitFence(buffer);
         xfactor = (float) desc->width/(float) desc->stride;
     }
     drawRegion(0, -1.f, -1.f, 1.f, 1.f,

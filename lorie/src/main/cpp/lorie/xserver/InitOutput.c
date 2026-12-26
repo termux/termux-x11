@@ -1405,23 +1405,26 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
 }
 
 static int lorieGetFormats(__unused ScreenPtr screen, CARD32 *num_formats, CARD32 **formats) {
-    static CARD32 format = DRM_FORMAT_ARGB8888;
+    *num_formats = 0;
+    if (!(*formats = calloc(1, sizeof(**formats))))
+        return FALSE;
+
+    **formats = DRM_FORMAT_ARGB8888;
     *num_formats = 1;
-    *formats = &format;
     return TRUE;
 }
 
 static int lorieGetModifiers(__unused ScreenPtr screen, uint32_t format, uint32_t *num_modifiers, uint64_t **modifiers) {
-    static uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
-
-    if (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888) {
-        *num_modifiers = 0;
-        *modifiers = NULL;
+    *num_modifiers = 0;
+    *modifiers = NULL;
+    if (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888)
         return TRUE;
-    }
 
+    if (!(*modifiers = calloc(1, sizeof(**modifiers))))
+        return FALSE;
+
+    **modifiers = DRM_FORMAT_MOD_LINEAR;
     *num_modifiers = 1;
-    *modifiers = &modifier;
     return TRUE;
 }
 

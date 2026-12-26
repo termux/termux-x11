@@ -1,7 +1,7 @@
 // Both are bumped by .github/workflows/release.yml
-ext.termuxX11VersionCode = 15
+ext.termuxX11VersionCode = 16
 ext.termuxX11VersionName = {
-    def version = "1.03.01"
+    def version = "1.03.02"
     // A release build has to be named the same whenever and wherever it is built
     if ('git log -1 --format=%s'.execute().text.startsWith('chore(release): '))
         return version

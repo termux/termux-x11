@@ -1405,23 +1405,37 @@ static PixmapPtr loriePixmapFromFds(ScreenPtr screen, CARD8 num_fds, const int *
 }
 
 static int lorieGetFormats(__unused ScreenPtr screen, CARD32 *num_formats, CARD32 **formats) {
-    static CARD32 format = DRM_FORMAT_ARGB8888;
+    /* xserver's dri3_screen.c cache_formats_and_modifiers() calls free() on the
+     * returned array. Returning a pointer to static storage aborts on Android 16
+     * (Scudo tagged pointers) when a Vulkan client queries DRI3 modifiers. */
+    CARD32 *array = malloc(sizeof(*array));
+    if (!array) {
+        *num_formats = 0;
+        *formats = NULL;
+        return FALSE;
+    }
+    array[0] = DRM_FORMAT_ARGB8888;
     *num_formats = 1;
-    *formats = &format;
+    *formats = array;
     return TRUE;
 }
 
 static int lorieGetModifiers(__unused ScreenPtr screen, uint32_t format, uint32_t *num_modifiers, uint64_t **modifiers) {
-    static uint64_t modifier = DRM_FORMAT_MOD_LINEAR;
-
     if (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888) {
         *num_modifiers = 0;
         *modifiers = NULL;
         return TRUE;
     }
 
+    uint64_t *array = malloc(sizeof(*array));
+    if (!array) {
+        *num_modifiers = 0;
+        *modifiers = NULL;
+        return FALSE;
+    }
+    array[0] = DRM_FORMAT_MOD_LINEAR;
     *num_modifiers = 1;
-    *modifiers = &modifier;
+    *modifiers = array;
     return TRUE;
 }
 

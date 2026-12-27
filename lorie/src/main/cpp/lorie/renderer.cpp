@@ -832,7 +832,7 @@ bool Renderer::cursorNeedsRedraw() const {
 }
 
 void Renderer::redrawLocked(bool* waitingForBuffers) {
-    float xfactor = 1.f;
+    float xfactor = 1.f, yfactor = 1.f;
     const LorieBuffer_Desc *desc = nullptr;
     EGLSync fence;
 
@@ -951,11 +951,12 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
         else
             LorieBuffer_waitFence(buffer);
         xfactor = (float) desc->width/(float) desc->stride;
+        yfactor = (float) desc->height/(float) LorieBuffer_textureRows(buffer);
     }
     drawRegion(0, -1.f, -1.f, 1.f, 1.f,
-               sourceLeft / (float) desc->width * xfactor, sourceTop / (float) desc->height,
+               sourceLeft / (float) desc->width * xfactor, sourceTop / (float) desc->height * yfactor,
                (sourceLeft + sourceWidth) / (float) desc->width * xfactor,
-               (sourceTop + sourceHeight) / (float) desc->height,
+               (sourceTop + sourceHeight) / (float) desc->height * yfactor,
                LorieBuffer_isRgba(buffer));
     // glTexSubImage2D reads the pixels before it returns, so an fd-backed root is free for the X server
     // right after the upload and there is nothing to wait for. Other buffers are read by the GPU directly.

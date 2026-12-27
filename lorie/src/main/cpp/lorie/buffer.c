@@ -527,6 +527,14 @@ static EGLImage importDmabuf(int fd, int stride, int height, off_t offset, uint3
     return image;
 }
 
+// Rows of the AHardwareBuffer as big as the dma-buf, or 0 if there is none. Qualcomm's gralloc takes a handle
+// only if its dma-buf has exactly the size of the layout, and Turnip pads the height to a multiple of 4.
+static int wrappedRows(int fd, int stride, int height) {
+    off_t size = lseek(fd, 0, SEEK_END), pitch = (off_t) stride * 4, page = getpagesize();
+    off_t rows = pitch > 0 && size > 0 ? size / pitch : 0;
+    return rows >= height && rows < height + 64 && (rows * pitch + page - 1) / page * page == size ? (int) rows : 0;
+}
+
 // An AHardwareBuffer of the given layout whose handle has its dma-buf replaced with fd
 static AHardwareBuffer* wrapDmabuf(int fd, int stride, int height) {
     AHardwareBuffer_Desc desc = { .width = stride, .height = height, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
@@ -549,7 +557,7 @@ static AHardwareBuffer* wrapDmabuf(int fd, int stride, int height) {
         return NULL;
 
     for (int i = 0; i < wire.count; i++)
-        if (isDmabuf(wire.fds[i])) {
+        if (!replaced && isDmabuf(wire.fds[i])) {
             close(wire.fds[i]);
             wire.fds[i] = dup(fd);
             replaced++;
@@ -592,7 +600,7 @@ static EGLImage importWrappedDmabuf(int fd, int stride, int height) {
 
 static EGLImage importFd(LorieBuffer* buffer) {
     if (fdImport == FD_IMPORT_SWAP)
-        return buffer->offset ? NULL : importWrappedDmabuf(buffer->fd, buffer->desc.stride, buffer->desc.height);
+        return importWrappedDmabuf(buffer->fd, buffer->desc.stride, wrappedRows(buffer->fd, buffer->desc.stride, buffer->desc.height));
 
     uint32_t fourcc = buffer->desc.format == AHARDWAREBUFFER_FORMAT_B8G8R8A8_UNORM ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_XBGR8888;
     return importDmabuf(buffer->fd, buffer->desc.stride, buffer->desc.height, buffer->offset, fourcc);
@@ -864,7 +872,17 @@ __LIBC_HIDDEN__ bool LorieBuffer_canImport(LorieBuffer* buffer) {
     while (probe.running)
         pthread_cond_wait(&probe.done, &probe.lock);
     pthread_mutex_unlock(&probe.lock);
+
+    if (fdImport == FD_IMPORT_SWAP)
+        return !buffer->offset && wrappedRows(buffer->fd, buffer->desc.stride, buffer->desc.height);
+
     return fdImport != FD_IMPORT_NONE;
+}
+
+__LIBC_HIDDEN__ int LorieBuffer_textureRows(LorieBuffer* buffer) {
+    if (buffer->image && buffer->desc.type == LORIEBUFFER_FD && fdImport == FD_IMPORT_SWAP)
+        return wrappedRows(buffer->fd, buffer->desc.stride, buffer->desc.height);
+    return buffer->desc.height;
 }
 
 __LIBC_HIDDEN__ bool LorieBuffer_needsUpload(LorieBuffer* buffer) {

@@ -7,8 +7,14 @@
 #define EGL_EGLEXT_PROTOTYPES
 #define GL_GLEXT_PROTOTYPES
 #define __ANDROID_UNAVAILABLE_SYMBOLS_ARE_WEAK__
+#include <dlfcn.h>
+#include <fcntl.h>
+#include <limits.h>
+#include <signal.h>
+#include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/wait.h>
 #include <math.h>
 #include <pixman.h>
 #include <stdbool.h>
@@ -623,7 +629,8 @@ static bool imageShowsProbe(EGLImage image) {
     return shows;
 }
 
-__LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
+static bool tryFdImport(int mode) {
+    bool works = false;
     if (__builtin_available(android 26, *)) {
         AHardwareBuffer* probe = NULL;
         AHardwareBuffer_Desc desc = { .width = PROBE_SIZE, .height = PROBE_SIZE, .layers = 1, .format = AHARDWAREBUFFER_FORMAT_R8G8B8A8_UNORM,
@@ -631,9 +638,8 @@ __LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
         uint32_t* pixels = NULL;
         int fd = -1;
 
-        fdImport = FD_IMPORT_NONE;
         if (AHardwareBuffer_allocate(&desc, &probe))
-            return;
+            return false;
 
         AHardwareBuffer_describe(probe, &desc);
         if (!AHardwareBuffer_lock(probe, AHARDWAREBUFFER_USAGE_CPU_WRITE_OFTEN, -1, NULL, (void**) &pixels)) {
@@ -645,15 +651,110 @@ __LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
         }
 
         if (fd >= 0) {
-            if (imageShowsProbe(importDmabuf(fd, (int) desc.stride, PROBE_SIZE, 0, DRM_FORMAT_XBGR8888)))
-                fdImport = FD_IMPORT_EGL;
-            else if (imageShowsProbe(importWrappedDmabuf(fd, (int) desc.stride, PROBE_SIZE)))
-                fdImport = FD_IMPORT_SWAP;
+            works = imageShowsProbe(mode == FD_IMPORT_EGL
+                    ? importDmabuf(fd, (int) desc.stride, PROBE_SIZE, 0, DRM_FORMAT_XBGR8888)
+                    : importWrappedDmabuf(fd, (int) desc.stride, PROBE_SIZE));
             close(fd);
         }
 
         AHardwareBuffer_release(probe);
     }
+    return works;
+}
+
+#define PROBE_EXIT 100
+
+static char* const probeArgs[] = { [FD_IMPORT_EGL] = "--probe-egl-import", [FD_IMPORT_SWAP] = "--probe-ahb-import" };
+
+// Some drivers crash on import, so it is tried in a process of its own: the host program with this library preloaded
+__attribute__((constructor)) static void probeProcess(void) {
+    const EGLint configAttributes[] = { EGL_SURFACE_TYPE, EGL_PBUFFER_BIT, EGL_RENDERABLE_TYPE, EGL_OPENGL_ES2_BIT, EGL_NONE };
+    const EGLint contextAttributes[] = { EGL_CONTEXT_CLIENT_VERSION, 2, EGL_NONE };
+    const EGLint surfaceAttributes[] = { EGL_WIDTH, 1, EGL_HEIGHT, 1, EGL_NONE };
+    EGLDisplay display;
+    EGLSurface surface;
+    EGLContext context;
+    EGLConfig config;
+    EGLint count = 0;
+    sigset_t set;
+    char cmdline[128] = {0};
+    const char* arg;
+    int file, mode;
+
+    file = open("/proc/self/cmdline", O_RDONLY | O_CLOEXEC);
+    if (file < 0)
+        return;
+
+    read(file, cmdline, sizeof(cmdline) - 2);
+    close(file);
+    arg = cmdline + strlen(cmdline) + 1;
+    mode = !strcmp(arg, probeArgs[FD_IMPORT_EGL]) ? FD_IMPORT_EGL : !strcmp(arg, probeArgs[FD_IMPORT_SWAP]) ? FD_IMPORT_SWAP : FD_IMPORT_NONE;
+    if (mode == FD_IMPORT_NONE)
+        return;
+
+    signal(SIGALRM, SIG_DFL);
+    sigemptyset(&set);
+    sigaddset(&set, SIGALRM);
+    sigprocmask(SIG_UNBLOCK, &set, NULL);
+    alarm(5);
+
+    display = eglGetDisplay(EGL_DEFAULT_DISPLAY);
+    if (!eglInitialize(display, NULL, NULL) || !eglChooseConfig(display, configAttributes, &config, 1, &count) || !count)
+        _exit(1);
+
+    context = eglCreateContext(display, config, EGL_NO_CONTEXT, contextAttributes);
+    surface = eglCreatePbufferSurface(display, config, surfaceAttributes);
+    if (!eglMakeCurrent(display, surface, surface, context))
+        _exit(1);
+
+    _exit(tryFdImport(mode) ? PROBE_EXIT : 1);
+}
+
+static bool probeInProcess(int mode, char** env) {
+    char* argv[] = { sizeof(void*) == 8 ? "/system/bin/app_process64" : "/system/bin/app_process32", probeArgs[mode], NULL };
+    int status = 0;
+    pid_t pid = fork();
+
+    if (!pid) {
+        int null = open("/dev/null", O_WRONLY);
+        dup2(null, STDOUT_FILENO);
+        dup2(null, STDERR_FILENO);
+        execve(argv[0], argv, env);
+        _exit(127);
+    }
+
+    while (pid > 0 && waitpid(pid, &status, 0) < 0)
+        if (errno != EINTR)
+            pid = -1;
+
+    return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == PROBE_EXIT;
+}
+
+__LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
+    char preload[PATH_MAX + 16];
+    char** env;
+    Dl_info info;
+    int count = 0, i, n = 0;
+
+    fdImport = FD_IMPORT_NONE;
+    while (environ[count])
+        count++;
+
+    env = calloc(count + 2, sizeof(*env));
+    // AHardwareBuffer_sendHandleToUnixSocket, which both ways need, appeared in API 26
+    if (android_get_device_api_level() >= 26 && env && dladdr((void*) probeProcess, &info)) {
+        snprintf(preload, sizeof(preload), "LD_PRELOAD=%s", info.dli_fname);
+        for (i = 0; i < count; i++)
+            if (strncmp(environ[i], "LD_", 3) != 0)
+                env[n++] = environ[i];
+        env[n] = preload;
+
+        if (probeInProcess(FD_IMPORT_EGL, env))
+            fdImport = FD_IMPORT_EGL;
+        else if (probeInProcess(FD_IMPORT_SWAP, env))
+            fdImport = FD_IMPORT_SWAP;
+    }
+    free(env);
     __android_log_print(ANDROID_LOG_DEBUG, "LorieNative", "dma-buf import: %s", fdImport == FD_IMPORT_EGL ? "EGL" : fdImport == FD_IMPORT_SWAP ? "AHardwareBuffer" : "none, copying");
 }
 

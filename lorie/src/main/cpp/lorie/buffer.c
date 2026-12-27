@@ -10,10 +10,13 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <sys/wait.h>
 #include <math.h>
 #include <pixman.h>
@@ -710,7 +713,8 @@ __attribute__((constructor)) static void probeProcess(void) {
     _exit(tryFdImport(mode) ? PROBE_EXIT : 1);
 }
 
-static bool probeInProcess(int mode, char** env) {
+// 1 if the way works, 0 if it does not, -1 if it could not be told
+static int probeInProcess(int mode, char** env) {
     char* argv[] = { sizeof(void*) == 8 ? "/system/bin/app_process64" : "/system/bin/app_process32", probeArgs[mode], NULL };
     int status = 0;
     pid_t pid = fork();
@@ -727,40 +731,140 @@ static bool probeInProcess(int mode, char** env) {
         if (errno != EINTR)
             pid = -1;
 
-    return pid > 0 && WIFEXITED(status) && WEXITSTATUS(status) == PROBE_EXIT;
+    if (pid <= 0 || (WIFSIGNALED(status) && WTERMSIG(status) == SIGALRM) || (WIFEXITED(status) && WEXITSTATUS(status) == 127))
+        return -1;
+
+    return WIFEXITED(status) && WEXITSTATUS(status) == PROBE_EXIT;
 }
 
-__LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
+static struct {
+    pthread_mutex_t lock;
+    pthread_cond_t done;
+    bool running;
     char preload[PATH_MAX + 16];
+    char cache[PATH_MAX];
+    char key[PROP_VALUE_MAX + 64];
     char** env;
+} probe = { .lock = PTHREAD_MUTEX_INITIALIZER, .done = PTHREAD_COND_INITIALIZER };
+
+static void logFdImport(void) {
+    __android_log_print(ANDROID_LOG_DEBUG, "LorieNative", "dma-buf import: %s", fdImport == FD_IMPORT_EGL ? "EGL" : fdImport == FD_IMPORT_SWAP ? "AHardwareBuffer" : "none, copying");
+}
+
+// The result stays valid until the system or the APK holding the library is updated
+static void prepareCache(const char* library) {
+    const char *home = getenv("HOME"), *end = strchr(library, '!');
+    char fingerprint[PROP_VALUE_MAX] = {0}, path[PATH_MAX], directory[PATH_MAX];
+    struct stat st;
+
+    probe.cache[0] = 0;
+    snprintf(path, sizeof(path), "%.*s", (int) (end ? end - library : (ptrdiff_t) strlen(library)), library);
+    if (stat(path, &st) || !home || !*home)
+        return;
+
+    __system_property_get("ro.build.fingerprint", fingerprint);
+    snprintf(probe.key, sizeof(probe.key), "%s %lld %lld ", fingerprint, (long long) st.st_mtime, (long long) st.st_size);
+    snprintf(directory, sizeof(directory), "%s/.cache", home);
+
+    mkdir(directory, 0700);
+    snprintf(probe.cache, sizeof(probe.cache), "%s/termux-x11-fd-import", directory);
+}
+
+static bool readCache(void) {
+    char data[sizeof(probe.key) + 1] = {0};
+    size_t length = strlen(probe.key);
+    struct stat st;
+    int file = probe.cache[0] ? open(probe.cache, O_RDONLY | O_NOFOLLOW | O_CLOEXEC) : -1;
+    bool valid;
+
+    if (file < 0)
+        return false;
+
+    valid = !fstat(file, &st) && st.st_uid == getuid() && read(file, data, sizeof(data) - 1) == (ssize_t) length + 1
+            && !strncmp(data, probe.key, length) && data[length] >= '0' + FD_IMPORT_NONE && data[length] <= '0' + FD_IMPORT_SWAP;
+    close(file);
+    if (valid)
+        fdImport = data[length] - '0';
+
+    return valid;
+}
+
+static void writeCache(void) {
+    int file = probe.cache[0] ? open(probe.cache, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0600) : -1;
+    if (file < 0)
+        return;
+
+    dprintf(file, "%s%d", probe.key, fdImport);
+    close(file);
+}
+
+static void* runProbes(__unused void* arg) {
+    int egl = probeInProcess(FD_IMPORT_EGL, probe.env);
+    int swap = egl == 1 ? 0 : probeInProcess(FD_IMPORT_SWAP, probe.env);
+
+    pthread_mutex_lock(&probe.lock);
+    fdImport = egl == 1 ? FD_IMPORT_EGL : swap == 1 ? FD_IMPORT_SWAP : FD_IMPORT_NONE;
+    if (fdImport != FD_IMPORT_NONE || (egl >= 0 && swap >= 0))
+        writeCache();
+    logFdImport();
+    free(probe.env);
+    probe.env = NULL;
+    probe.running = false;
+    pthread_cond_broadcast(&probe.done);
+    pthread_mutex_unlock(&probe.lock);
+    return NULL;
+}
+
+// Takes the result from the cache or starts probing without waiting for it
+__LIBC_HIDDEN__ void LorieBuffer_detectFdImport(void) {
     Dl_info info;
+    pthread_t thread;
     int count = 0, i, n = 0;
 
+    pthread_mutex_lock(&probe.lock);
+    // AHardwareBuffer_sendHandleToUnixSocket, which both ways need, appeared in API 26
+    if (probe.running || android_get_device_api_level() < 26 || !dladdr((void*) probeProcess, &info)) {
+        pthread_mutex_unlock(&probe.lock);
+        return;
+    }
+
     fdImport = FD_IMPORT_NONE;
+    prepareCache(info.dli_fname);
+    if (readCache()) {
+        logFdImport();
+        pthread_mutex_unlock(&probe.lock);
+        return;
+    }
+
     while (environ[count])
         count++;
 
-    env = calloc(count + 2, sizeof(*env));
-    // AHardwareBuffer_sendHandleToUnixSocket, which both ways need, appeared in API 26
-    if (android_get_device_api_level() >= 26 && env && dladdr((void*) probeProcess, &info)) {
-        snprintf(preload, sizeof(preload), "LD_PRELOAD=%s", info.dli_fname);
+    if ((probe.env = calloc(count + 2, sizeof(*probe.env)))) {
+        snprintf(probe.preload, sizeof(probe.preload), "LD_PRELOAD=%s", info.dli_fname);
         for (i = 0; i < count; i++)
             if (strncmp(environ[i], "LD_", 3) != 0)
-                env[n++] = environ[i];
-        env[n] = preload;
+                probe.env[n++] = environ[i];
+        probe.env[n] = probe.preload;
 
-        if (probeInProcess(FD_IMPORT_EGL, env))
-            fdImport = FD_IMPORT_EGL;
-        else if (probeInProcess(FD_IMPORT_SWAP, env))
-            fdImport = FD_IMPORT_SWAP;
+        probe.running = !pthread_create(&thread, NULL, runProbes, NULL);
+        if (probe.running)
+            pthread_detach(thread);
+        else
+            free(probe.env);
     }
-    free(env);
-    __android_log_print(ANDROID_LOG_DEBUG, "LorieNative", "dma-buf import: %s", fdImport == FD_IMPORT_EGL ? "EGL" : fdImport == FD_IMPORT_SWAP ? "AHardwareBuffer" : "none, copying");
+    pthread_mutex_unlock(&probe.lock);
 }
 
 __LIBC_HIDDEN__ bool LorieBuffer_canImport(LorieBuffer* buffer) {
     // Mali takes only pitches which are multiple of 64 bytes
-    return buffer && buffer->desc.type == LORIEBUFFER_FD && fdImport != FD_IMPORT_NONE && !(buffer->desc.stride % 16) && isDmabuf(buffer->fd);
+    if (!buffer || buffer->desc.type != LORIEBUFFER_FD || buffer->desc.stride % 16 || !isDmabuf(buffer->fd))
+        return false;
+
+    pthread_mutex_lock(&probe.lock);
+    while (probe.running)
+        pthread_cond_wait(&probe.done, &probe.lock);
+    pthread_mutex_unlock(&probe.lock);
+    return fdImport != FD_IMPORT_NONE;
 }
 
 __LIBC_HIDDEN__ bool LorieBuffer_needsUpload(LorieBuffer* buffer) {

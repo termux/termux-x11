@@ -541,7 +541,8 @@ static AHardwareBuffer* wrapDmabuf(int fd, int stride, int height) {
             .usage = AHARDWAREBUFFER_USAGE_GPU_SAMPLED_IMAGE };
     AHardwareBuffer *shell = NULL, *wrapped = NULL;
     WireBuffer wire;
-    int sockets[2], replaced = 0;
+    off_t size = (off_t) stride * height * 4;
+    int sockets[2], i = 0;
 
     if (!__builtin_available(android 26, *))
         return NULL;
@@ -556,14 +557,13 @@ static AHardwareBuffer* wrapDmabuf(int fd, int stride, int height) {
     if (!flattened)
         return NULL;
 
-    for (int i = 0; i < wire.count; i++)
-        if (!replaced && isDmabuf(wire.fds[i])) {
-            close(wire.fds[i]);
-            wire.fds[i] = dup(fd);
-            replaced++;
-        }
+    while (i < wire.count && !(isDmabuf(wire.fds[i]) && lseek(wire.fds[i], 0, SEEK_END) >= size))
+        i++;
 
-    if (replaced == 1 && !socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)) {
+    if (i < wire.count && !socketpair(AF_UNIX, SOCK_SEQPACKET | SOCK_CLOEXEC, 0, sockets)) {
+        close(wire.fds[i]);
+        wire.fds[i] = dup(fd);
+
         char control[CMSG_SPACE(sizeof(wire.fds))] = {0};
         struct iovec iov = { .iov_base = wire.data, .iov_len = wire.size };
         struct msghdr message = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control, .msg_controllen = CMSG_SPACE(wire.count * sizeof(int)) };
@@ -606,7 +606,7 @@ static EGLImage importFd(LorieBuffer* buffer) {
     return importDmabuf(buffer->fd, buffer->desc.stride, buffer->desc.height, buffer->offset, fourcc);
 }
 
-#define PROBE_SIZE 64
+#define PROBE_SIZE 256
 #define PROBE_PIXEL(x, y) (0xFF000000u | ((uint32_t) (x) << 8) | (uint32_t) (y) | 0x00A50000u)
 
 // Reads the image back through the GPU and compares it with the probe pattern, destroys the image

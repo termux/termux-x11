@@ -110,7 +110,8 @@ public final class InputEventSender {
     public void syncLockKeysState(int eventMetaState) {
         int state = (((eventMetaState & META_CAPS_LOCK_ON) != 0) ? 1 : 0)
                 | (((eventMetaState & META_NUM_LOCK_ON) != 0) ? 2 : 0)
-                | (((eventMetaState & META_SCROLL_LOCK_ON) != 0) ? 4 : 0);
+                | (((eventMetaState & META_SCROLL_LOCK_ON) != 0) ? 4 : 0)
+                | (preferScancodes ? 8 : 0);
         if (state != mLockKeysState) {
             mLockKeysState = state;
             mInjector.sendLockKeysState(state);

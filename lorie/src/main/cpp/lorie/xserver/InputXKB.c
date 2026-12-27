@@ -1112,15 +1112,17 @@ static void lorieSetScrollLockIndicator(DeviceIntPtr dev, Bool on) {
  * and unseen by us. Changes server state directly instead of emulating key presses.
  *
  * `state` bits must match InputEventSender.syncLockKeysState() on the Java side:
- * bit0 = Caps Lock, bit1 = Num Lock, bit2 = Scroll Lock.
+ * bit0 = Caps Lock, bit1 = Num Lock, bit2 = Scroll Lock, bit3 = apply Caps and Num Lock.
  */
 void lorieSyncLockKeysState(uint8_t state) {
 	DeviceIntPtr master = GetMaster(lorieKeyboard, KEYBOARD_OR_FLOAT);
 	if (!master || !master->key || !master->key->xkbInfo)
 		return;
 
-	lorieSetLockedMods(master, lorieGetLockKeyModMask(XK_Caps_Lock), (state & (1u << 0)) != 0);
-	lorieSetLockedMods(master, lorieGetLockKeyModMask(XK_Num_Lock), (state & (1u << 1)) != 0);
+	if (state & (1u << 3)) {
+		lorieSetLockedMods(master, lorieGetLockKeyModMask(XK_Caps_Lock), (state & (1u << 0)) != 0);
+		lorieSetLockedMods(master, lorieGetLockKeyModMask(XK_Num_Lock), (state & (1u << 1)) != 0);
+	}
 	lorieSetScrollLockIndicator(master, (state & (1u << 2)) != 0);
 }
 

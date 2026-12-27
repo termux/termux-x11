@@ -201,6 +201,11 @@ void LorieBuffer_detectFdImport(void);
 bool LorieBuffer_canImport(LorieBuffer* _Nullable buffer);
 
 /**
+ * Rows of the texture the buffer is attached to. An imported dma-buf may have some below the picture.
+ */
+int LorieBuffer_textureRows(LorieBuffer* _Nonnull buffer);
+
+/**
  * Tells if the texture is filled by LorieBuffer_uploadRows.
  *
  * @param buffer

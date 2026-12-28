@@ -728,7 +728,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** The X server draws into the surface itself. */
     void windowChanged(Surface surface) {
-        // The call waits for the server to take the surface, which a stalled one never does.
+        // A stalled server would pile up surfaces, it gets the current one once it is back.
         surfacePending = serverStalled();
         if (service == null || surfacePending)
             return;

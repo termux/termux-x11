@@ -2,6 +2,7 @@ package com.termux.x11.utils;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.app.AlertDialog;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -20,8 +21,8 @@ import android.widget.TextView;
 import android.widget.Toast;
 
 import androidx.annotation.NonNull;
-import androidx.appcompat.app.AlertDialog;
 
+import com.termux.x11.LorieApp;
 import com.termux.x11.MainActivity;
 
 public class KeyInterceptor extends AccessibilityService {
@@ -67,7 +68,7 @@ public class KeyInterceptor extends AccessibilityService {
             }
         }, message.length() - command.length(), message.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
 
-        AlertDialog dialog = new AlertDialog.Builder(context)
+        AlertDialog dialog = LorieApp.systemDialog(context)
                 .setTitle("Permission denied")
                 .setMessage(message)
                 .setNegativeButton("OK", null)

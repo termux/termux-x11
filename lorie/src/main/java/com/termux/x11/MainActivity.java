@@ -64,7 +64,6 @@ import android.widget.Toast;
 import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.annotation.RequiresApi;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.math.MathUtils;
 import androidx.core.view.ViewCompat;
@@ -214,7 +213,7 @@ public class MainActivity extends AppCompatActivity {
             return;
         }
         List<String> tags = new ArrayList<>(tagSet);
-        new AlertDialog.Builder(this)
+        LorieApp.systemDialog(this)
                 .setTitle(R.string.displays_dialog_title)
                 .setItems(tags.toArray(new CharSequence[0]), (dialog, which) -> startTaggedActivity(new Intent().setData(Uri.parse(tags.get(which)))))
                 .setNegativeButton(android.R.string.cancel, null)

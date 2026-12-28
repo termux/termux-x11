@@ -56,7 +56,7 @@ jobs:
       run: git submodule update --init --recursive --jobs 8 --depth 1
 
     - name: Build
-      run: ./gradlew assembleDebug assembleRelease
+      run: ./gradlew -PbuildLoader assembleDebug assembleRelease
     - name: Store default-debug APK
       uses: actions/upload-artifact@v7
       with:

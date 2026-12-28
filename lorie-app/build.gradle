@@ -76,7 +76,8 @@ androidComponents {
     }
 }
 
-tasks.matching { it.name == 'assembleDebug' }.configureEach { dependsOn ':shell-loader:buildCompanionPackage' }
+if (findProject(':shell-loader'))
+    tasks.matching { it.name == 'assembleDebug' }.configureEach { dependsOn ':shell-loader:buildCompanionPackage' }
 
 dependencies {
     implementation project(':lorie')

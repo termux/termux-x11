@@ -760,7 +760,8 @@ public class MainActivity extends AppCompatActivity {
     }
 
     boolean tryConnect() {
-        if (getLorieView().connected()) {
+        // A destroyed activity has no native view left and would never become connected
+        if (isDestroyed() || getLorieView().connected()) {
             handler.removeCallbacks(connectRetry);
             return false;
         }

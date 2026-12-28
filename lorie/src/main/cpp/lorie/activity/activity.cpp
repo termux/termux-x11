@@ -1,4 +1,5 @@
 #include <cstdio>
+#include <stdio_ext.h>
 #include <cstdlib>
 #include <unistd.h>
 #include <cstring>
@@ -404,6 +405,8 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __unused void *reserved) {
             pipe(p);
 
             fp = fdopen(p[0], "r");
+            // The stream is locked while getline waits, which would hang the fflush of an abort.
+            __fsetlocking(fp, FSETLOCKING_BYCALLER);
 
             dup2(p[1], 2);
             dup2(p[1], 1);

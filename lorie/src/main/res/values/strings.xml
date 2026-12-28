@@ -110,6 +110,8 @@ E.g. <b>META</b> for <i>META key</i>, \n
     <string name="lorie_pref_adjustHeightForEK">Prevent extra keys bar from covering the display</string>
     <string name="lorie_pref_hideEKBarWithoutIme">Hide extra keys bar with the soft keyboard</string>
     <string name="lorie_pref_hideEKBarWithoutIme_summary">Show it only while the soft keyboard is shown</string>
+    <string name="lorie_pref_boostTermux">Prevent background throttling of Termux while Termux:X11 is in foreground</string>
+    <string name="lorie_pref_boostTermux_summary">Requires the permission to run commands in Termux. Termux shows a notification meanwhile.</string>
     <string name="lorie_pref_useTermuxEKBarBehaviour">Deactivate special keys on additional key bar after each keypress</string>
     <string name="lorie_pref_useTermuxEKBarBehaviour_summary">Use long-tap to lock special keys</string>
     <string name="lorie_pref_ekbarPosition">Position</string>

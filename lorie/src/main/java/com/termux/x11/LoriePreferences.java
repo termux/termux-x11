@@ -133,6 +133,28 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
             updatePreferencesLayout();
     }
 
+    static final String RUN_COMMAND = "com.termux.permission.RUN_COMMAND";
+    private static final int REQUEST_RUN_COMMAND = 102;
+
+    static boolean mayRunTermuxCommands(Context context) {
+        return context.checkSelfPermission(RUN_COMMAND) == PERMISSION_GRANTED;
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_RUN_COMMAND || grantResults.length == 0)
+            return;
+
+        if (grantResults[0] == PERMISSION_GRANTED) {
+            prefs.boostTermux.put(true);
+            sendBroadcast(new Intent(ACTION_PREFERENCES_CHANGED).putExtra("key", "boostTermux").setPackage(getPackageName()));
+            updatePreferencesLayout();
+        } else if (!ActivityCompat.shouldShowRequestPermissionRationale(this, RUN_COMMAND))
+            // Android does not ask again, the permission can only be granted in the settings of the application
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", getPackageName(), null)));
+    }
+
     private void updatePreferencesLayout() {
         getSupportFragmentManager().getFragments().forEach(fragment -> {
             if (fragment instanceof LoriePreferenceFragment)
@@ -659,6 +681,11 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
 
             if ("showAdditionalKbd".contentEquals(key) && (Boolean) newValue)
                 prefs().additionalKbdVisible.put(true);
+
+            if ("boostTermux".contentEquals(key) && (Boolean) newValue && !mayRunTermuxCommands(requireContext())) {
+                ActivityCompat.requestPermissions(requireActivity(), new String[]{RUN_COMMAND}, REQUEST_RUN_COMMAND);
+                return false;
+            }
 
             if ("enableAccessibilityServiceAutomatically".contentEquals(key)) {
                 if (!((Boolean) newValue))

@@ -562,6 +562,12 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __unused void *reserved) {
                 env->SetIntArrayRegion(out, 0, 6, values);
                 return true;
             }},
+            {"getServerUid", "(J)I", (void *) +[](__unused JNIEnv *env, __unused jclass clazz, jlong ptr) -> jint {
+                auto* r = (LorieViewResources*) ptr;
+                struct ucred peer;
+                socklen_t size = sizeof(peer);
+                return !r || getsockopt(r->connFd, SOL_SOCKET, SO_PEERCRED, &peer, &size) ? -1 : (jint) peer.uid;
+            }},
     };
     vm->AttachCurrentThread(&env, nullptr);
     jclass cls = env->FindClass("com/termux/x11/LorieView");

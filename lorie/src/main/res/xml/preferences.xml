@@ -58,6 +58,8 @@
     <PreferenceScreen app:key="other">
         <SwitchPreferenceCompat app:key="clipboardEnable" app:defaultValue="true" />
         <Preference app:key="requestNotificationPermission" />
+        <SwitchPreferenceCompat app:key="boostTermux" app:defaultValue="false" app:isPreferenceVisible="@bool/lorie_boostTermux_visible" />
+        <SwitchPreferenceCompat app:key="boostTermuxDoNotOffer" app:defaultValue="false" app:isPreferenceVisible="false" />
         <Preference app:key="configureResponseToUserActions" app:fragment="userActions" />
         <SwitchPreferenceCompat app:key="storeSecondaryDisplayPreferencesSeparately" app:defaultValue="false" />
     </PreferenceScreen>

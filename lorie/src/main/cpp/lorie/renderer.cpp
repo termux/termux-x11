@@ -929,6 +929,17 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     drawnScaleY = (float) renderViewportH / logicalSourceHeight;
     float sourceLeft = panSourceLeft, sourceTop = panSourceTop;
 
+    // A see-through keyboard or bar shows what is under it, so the rows left are drawn there too.
+    int room = surfaceH - renderViewportY - renderViewportH;
+    if (room > 0) {
+        float rowsLeft = (float) desc->height - sourceTop - sourceHeight;
+        int below = (int) fmaxf(0.f, fminf((float) room, rowsLeft * (float) renderViewportH / sourceHeight));
+        float grown = (float) (renderViewportH + below) / (float) renderViewportH;
+        sourceHeight *= grown;
+        logicalSourceHeight *= grown;
+        renderViewportH += below;
+    }
+
     glDisable(GL_SCISSOR_TEST);
     glViewport(0, 0, surfaceW, surfaceH);
     glClearColor(0.f, 0.f, 0.f, 1.f);

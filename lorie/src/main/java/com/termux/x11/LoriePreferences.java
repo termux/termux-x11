@@ -18,7 +18,16 @@ import android.content.SharedPreferences;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
 import android.database.ContentObserver;
+import android.animation.Animator;
+import android.animation.AnimatorListenerAdapter;
+import android.animation.ObjectAnimator;
+import android.animation.ValueAnimator;
 import android.graphics.Typeface;
+import android.graphics.drawable.ColorDrawable;
+import android.view.ContextThemeWrapper;
+import androidx.preference.PreferenceGroup;
+import androidx.recyclerview.widget.RecyclerView;
+import com.termux.x11.utils.ExplainingSwitchPreference;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -223,6 +232,8 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
         }
 
         final String root;
+        private String highlighted;
+        private final List<Animator> blinking = new ArrayList<>();
         /** @noinspection unused*/ // Used by `androidx.fragment.app.Fragment.instantiate`...
         public LoriePreferenceFragment() {
             this(null);
@@ -247,6 +258,14 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
             super.onResume();
             //noinspection DataFlowIssue
             ((LoriePreferences) getActivity()).getSupportActionBar().setTitle(getPreferenceScreen().getTitle());
+            if (highlighted != null) {
+                String key = highlighted;
+                highlighted = null;
+                getListView().postDelayed(() -> {
+                    if (isResumed())
+                        highlight(key);
+                }, 400);
+            }
         }
 
         /** @noinspection SameParameterValue*/
@@ -254,6 +273,56 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
             Preference p = findPreference(key);
             if (p != null)
                 action.accept(p);
+        }
+
+        private void explain(String key, Runnable explanation) {
+            ExplainingSwitchPreference p = findPreference(key);
+            if (p != null)
+                p.setExplanation(() -> {
+                    new ArrayList<>(blinking).forEach(Animator::cancel);
+                    explanation.run();
+                });
+        }
+
+        // Same as highlight(key), for a preference which may be on another screen
+        private void highlight(String screen, String key) {
+            if (findPreference(key) != null) {
+                highlight(key);
+                return;
+            }
+
+            LoriePreferenceFragment fragment = new LoriePreferenceFragment(screen);
+            fragment.highlighted = key;
+            ((LoriePreferences) requireActivity()).showFragment(fragment);
+        }
+
+        // Blinks the row of the preference which has to be used first
+        private void highlight(String key) {
+            scrollToPreference(key);
+            getListView().post(() -> {
+                int position = ((PreferenceGroup.PreferencePositionCallback) getListView().getAdapter()).getPreferenceAdapterPosition(key);
+                RecyclerView.ViewHolder holder = getListView().findViewHolderForAdapterPosition(position);
+                if (holder == null)
+                    return;
+
+                TypedValue accent = new TypedValue();
+                new ContextThemeWrapper(requireContext(), android.R.style.Theme_DeviceDefault_Settings)
+                        .getTheme().resolveAttribute(android.R.attr.colorAccent, accent, true);
+                ColorDrawable blink = new ColorDrawable(accent.data);
+                ObjectAnimator animator = ObjectAnimator.ofInt(blink, "alpha", 0, 180).setDuration(250);
+                animator.setRepeatMode(ValueAnimator.REVERSE);
+                animator.setRepeatCount(5);
+                holder.itemView.setForeground(blink);
+                animator.addListener(new AnimatorListenerAdapter() {
+                    @Override
+                    public void onAnimationEnd(Animator animation) {
+                        holder.itemView.setForeground(null);
+                        blinking.remove(animation);
+                    }
+                });
+                blinking.add(animator);
+                animator.start();
+            });
         }
 
         @SuppressLint("DiscouragedApi")
@@ -306,6 +375,30 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
 
             if (!SamsungDexUtils.available())
                 setVisible("dexMetaKeyCapture", false);
+
+            explain("enableAccessibilityServiceAutomatically", () -> {
+                if (requireContext().checkSelfPermission(WRITE_SECURE_SETTINGS) != PERMISSION_GRANTED)
+                    KeyInterceptor.showPermissionDeniedDialog(requireContext());
+                else
+                    highlight("dexMetaKeyCapture");
+            });
+            explain("dexMetaKeyCapture", () -> highlight("enableAccessibilityServiceAutomatically"));
+            explain("pauseKeyInterceptingWithEsc", () -> {
+                highlight("enableAccessibilityService");
+                if (SamsungDexUtils.available())
+                    highlight("dexMetaKeyCapture");
+            });
+            explain("filterOutWinkey", () -> highlight("enableAccessibilityService"));
+            explain("adjustResolution", () -> highlight("output", "displayResolutionMode"));
+            explain("displayStretch", () -> highlight("output", "displayResolutionMode"));
+            explain("scaleTouchpad", () -> {
+                if (!"1".equals(prefs().touchMode.get()))
+                    highlight("touchMode");
+                else
+                    highlight("output", "displayResolutionMode");
+            });
+            explain("showMouseHelper", () -> highlight("touchMode"));
+            explain("adjustHeightForEK", () -> highlight("hideEKBarWithoutIme"));
 
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P)
                 setVisible("hideCutout", false);

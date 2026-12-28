@@ -15,8 +15,8 @@
         <ListPreference app:key="displayResolutionExact" app:defaultValue="1280x1024" app:entries="@array/displayResolution" app:entryValues="@array/displayResolution" tools:ignore="DuplicateSpeakableTextCheck" />
         <EditTextPreference app:key="displayResolutionCustom" app:defaultValue="1280x1024" app:useSimpleSummaryProvider="true" />
         <ListPreference app:key="displayFilteringMode" app:defaultValue="bilinear" app:entries="@array/displayFilteringVariants" app:entryValues="@array/displayFilteringVariants"  />
-        <SwitchPreferenceCompat app:key="adjustResolution" app:defaultValue="false" />
-        <SwitchPreferenceCompat app:key="displayStretch" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="adjustResolution" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="displayStretch" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="Reseed" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="PIP" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="fullscreen" app:defaultValue="false" />
@@ -26,11 +26,11 @@
     </PreferenceScreen>
     <PreferenceScreen app:key="pointer">
         <ListPreference app:key="touchMode" app:defaultValue="1" app:entries="@array/touchscreenInputModesEntries" app:entryValues="@array/touchscreenInputModesValues" />
-        <SwitchPreferenceCompat app:key="scaleTouchpad" app:defaultValue="true" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="scaleTouchpad" app:defaultValue="true" />
         <SwitchPreferenceCompat app:key="showStylusClickOverride" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="stylusIsMouse" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="stylusButtonContactModifierMode" app:defaultValue="false" />
-        <SwitchPreferenceCompat app:key="showMouseHelper" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="showMouseHelper" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="pointerCapture" app:defaultValue="false" />
         <ListPreference app:key="transformCapturedPointer" app:defaultValue="no" app:entries="@array/transformCapturedPointerEntries" app:entryValues="@array/transformCapturedPointerValues" />
         <SeekBarPreference app:key="capturedPointerSpeedFactor" app:defaultValue="100" app:min="1" android:max="300" app:seekBarIncrement="1" app:showSeekBarValue="true" app:updatesContinuously="true" />
@@ -46,13 +46,13 @@
         <SwitchPreferenceCompat app:key="showIMEWhileExternalConnected" app:defaultValue="true" />
         <SwitchPreferenceCompat app:key="preferScancodes" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="hardwareKbdScancodesWorkaround" app:defaultValue="true" />
-        <SwitchPreferenceCompat app:key="dexMetaKeyCapture" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="dexMetaKeyCapture" app:defaultValue="false" />
         <Preference app:key="enableAccessibilityService">
             <intent android:action="android.settings.ACCESSIBILITY_SETTINGS"/>
         </Preference>
-        <SwitchPreferenceCompat app:key="enableAccessibilityServiceAutomatically" app:defaultValue="false" />
-        <SwitchPreferenceCompat app:key="pauseKeyInterceptingWithEsc" app:defaultValue="false" />
-        <SwitchPreferenceCompat app:key="filterOutWinkey" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="enableAccessibilityServiceAutomatically" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="pauseKeyInterceptingWithEsc" app:defaultValue="false" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="filterOutWinkey" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="enforceCharBasedInput" app:defaultValue="false" />
     </PreferenceScreen>
     <PreferenceScreen app:key="other">
@@ -62,7 +62,7 @@
         <SwitchPreferenceCompat app:key="storeSecondaryDisplayPreferencesSeparately" app:defaultValue="false" />
     </PreferenceScreen>
     <PreferenceScreen app:key="ekbar">
-        <SwitchPreferenceCompat app:key="adjustHeightForEK" app:defaultValue="true" />
+        <com.termux.x11.utils.ExplainingSwitchPreference app:key="adjustHeightForEK" app:defaultValue="true" />
         <SwitchPreferenceCompat app:key="hideEKBarWithoutIme" app:defaultValue="false" />
         <SwitchPreferenceCompat app:key="useTermuxEKBarBehaviour" app:defaultValue="true" />
         <ListPreference app:key="ekbarPosition" app:defaultValue="bottom" app:entries="@array/ekbarPositionValues" app:entryValues="@array/ekbarPositionValues" />

@@ -359,8 +359,15 @@ public class MainActivity extends AppCompatActivity {
         }
         lorieView.setOnKeyListener(mLorieKeyListener);
 
-        lorieView.setCallback((screenWidth, screenHeight, inputTransform) ->
-                mInputHandler.handleInputTransformChanged(screenWidth, screenHeight, inputTransform));
+        X11ToolbarViewPager.Pager extraKeysPager = (X11ToolbarViewPager.Pager) getTerminalToolbarViewPager();
+        View.OnLayoutChangeListener onMoved = (v, l, t, r, b, oldL, oldT, oldR, oldB) -> updatePagerBacking();
+        extraKeysPager.addOnLayoutChangeListener(onMoved);
+        lorieView.addOnLayoutChangeListener(onMoved);
+
+        lorieView.setCallback((screenWidth, screenHeight, inputTransform) -> {
+            mInputHandler.handleInputTransformChanged(screenWidth, screenHeight, inputTransform);
+            updatePagerBacking();
+        });
 
         displayManager = (DisplayManager) getSystemService(Context.DISPLAY_SERVICE);
         orientationListener = new OrientationEventListener(this) {
@@ -841,6 +848,7 @@ public class MainActivity extends AppCompatActivity {
         showStylusAuxButtons(prefs.showStylusClickOverride.get());
 
         getTerminalToolbarViewPager().setAlpha(getPagerAlpha());
+        ((X11ToolbarViewPager.Pager) getTerminalToolbarViewPager()).setOpacity(((float) prefs.opacityEKBar.get())/100);
 
         lorieView.requestLayout();
         lorieView.invalidate();
@@ -1064,6 +1072,17 @@ public class MainActivity extends AppCompatActivity {
         if (!imeShown && prefs.hideEKBarWithoutIme.get())
             setTerminalToolbarView();
         getTerminalToolbarViewPager().setAlpha(getPagerAlpha());
+        updatePagerBacking();
+    }
+
+    private void updatePagerBacking() {
+        X11ToolbarViewPager.Pager pager = (X11ToolbarViewPager.Pager) getTerminalToolbarViewPager();
+        int[] view = new int[2], location = new int[2];
+        getLorieView().getLocationInWindow(view);
+        pager.getLocationInWindow(location);
+        Rect picture = getLorieView().getInputViewport();
+        picture.offset(view[0] - location[0], view[1] - location[1]);
+        pager.setPicture(picture);
     }
 
     // A bar tied to the keyboard follows the screen reseeding of the keyboard itself, so that
@@ -1073,7 +1092,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private float getPagerAlpha() {
-        return isInPictureInPictureMode ? 0.f : isPagerReservingSpace() ? 1.f : ((float) prefs.opacityEKBar.get())/100;
+        return isInPictureInPictureMode ? 0.f : 1.f;
     }
 
     public void toggleExtraKeys(boolean visible, boolean saveState) {

@@ -4,9 +4,14 @@ import static android.os.Build.VERSION.SDK_INT;
 import static java.nio.charset.StandardCharsets.UTF_8;
 
 import android.annotation.SuppressLint;
+import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Rect;
+import android.graphics.Region;
 import android.os.Build.VERSION_CODES;
 import android.graphics.drawable.ColorDrawable;
+import android.util.AttributeSet;
 import android.view.LayoutInflater;
 import android.view.MotionEvent;
 import android.view.View;
@@ -24,6 +29,59 @@ import com.termux.x11.MainActivity;
 import com.termux.x11.R;
 
 public class X11ToolbarViewPager {
+    /** A pager which is see-through only where there is a picture behind it to be seen. */
+    public static class Pager extends ViewPager {
+        private final Rect picture = new Rect();
+        private float opacity = 1.f;
+
+        public Pager(@NonNull Context context, AttributeSet attrs) {
+            super(context, attrs);
+        }
+
+        /** {@code rect} is given in the coordinates of this view. */
+        public void setPicture(Rect rect) {
+            if (picture.equals(rect))
+                return;
+
+            picture.set(rect);
+            invalidate();
+        }
+
+        public void setOpacity(float value) {
+            if (opacity == value)
+                return;
+
+            opacity = value;
+            invalidate();
+        }
+
+        @Override
+        @SuppressWarnings("deprecation")
+        public void draw(@NonNull Canvas canvas) {
+            if (opacity >= 1.f) {
+                super.draw(canvas);
+                return;
+            }
+
+            Rect backed = new Rect(picture);
+            backed.offset(getScrollX(), getScrollY());
+
+            int count = canvas.save();
+            canvas.clipRect(backed);
+            canvas.saveLayerAlpha(backed.left, backed.top, backed.right, backed.bottom, Math.round(opacity * 255));
+            super.draw(canvas);
+            canvas.restoreToCount(count);
+
+            count = canvas.save();
+            if (SDK_INT >= VERSION_CODES.O)
+                canvas.clipOutRect(backed);
+            else
+                canvas.clipRect(backed, Region.Op.DIFFERENCE);
+            super.draw(canvas);
+            canvas.restoreToCount(count);
+        }
+    }
+
     public static class PageAdapter extends PagerAdapter {
 
         final MainActivity mActivity;

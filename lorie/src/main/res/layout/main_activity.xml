@@ -297,7 +297,8 @@
             tools:ignore="HardcodedText,PxUsage,SmallSp" />
     </LinearLayout>
 
-    <androidx.viewpager.widget.ViewPager
+    <view
+        class="com.termux.x11.utils.X11ToolbarViewPager$Pager"
         android:id="@+id/terminal_toolbar_view_pager"
         android:visibility="gone"
         android:pointerIcon="arrow"

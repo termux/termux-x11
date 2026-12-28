@@ -863,6 +863,9 @@ public class LorieView extends FrameLayout implements InputStub {
     public void connect(int fd) { connect(mNativeContext, fd); }
     @FastNative private static native void connect(long ptr, int fd);
 
+    int getServerUid() { return getServerUid(mNativeContext); }
+    @FastNative private static native int getServerUid(long ptr);
+
     public boolean connected() { return connected(mNativeContext); }
     @CriticalNative private static native boolean connected(long ptr);
 

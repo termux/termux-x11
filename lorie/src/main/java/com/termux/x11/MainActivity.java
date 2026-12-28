@@ -12,9 +12,11 @@ import android.app.ActivityOptions;
 import android.app.AppOpsManager;
 import android.app.PictureInPictureParams;
 import android.content.ClipData;
+import android.content.ComponentName;
 import android.content.Context;
 import android.content.ContextWrapper;
 import android.content.Intent;
+import android.content.ServiceConnection;
 import android.content.pm.ActivityInfo;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -55,6 +57,7 @@ import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.view.WindowManager;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageButton;
@@ -818,6 +821,7 @@ public class MainActivity extends AppCompatActivity {
         applyWindowSettings();
         LorieView lorieView = getLorieView();
 
+        boostTermux();
         mInputHandler.reloadPreferences(prefs);
         lorieView.reloadPreferences(prefs);
 
@@ -846,6 +850,87 @@ public class MainActivity extends AppCompatActivity {
         lorieView.invalidate();
 
         app.refreshNotificationIfShown();
+    }
+
+    private final ServiceConnection termuxConnection = new ServiceConnection() {
+        @Override public void onServiceConnected(ComponentName name, IBinder service) {}
+        @Override public void onServiceDisconnected(ComponentName name) {}
+    };
+    // The lifecycle state is still CREATED inside onStart
+    private boolean isStarted;
+    private boolean termuxBound;
+    private boolean wasStalled, boostTermuxOffered;
+    private static boolean askedToRunTermuxCommands;
+    private static final int REQUEST_RUN_COMMAND = 1;
+
+    private boolean isServerOfTermux() {
+        try {
+            int uid = getPackageManager().getApplicationInfo("com.termux", 0).uid;
+            return uid != android.os.Process.myUid() && uid == getLorieView().getServerUid();
+        } catch (android.content.pm.PackageManager.NameNotFoundException ignored) {
+            return false;
+        }
+    }
+
+    // BIND_IMPORTANT puts the Termux app and everything it runs into the scheduling group of this activity
+    private void boostTermux() {
+        boolean enable = !redirected && prefs.boostTermux.get() && isServerOfTermux()
+                && isStarted;
+        if (enable && !LoriePreferences.mayRunTermuxCommands(this)) {
+            enable = false;
+            if (!askedToRunTermuxCommands) {
+                askedToRunTermuxCommands = true;
+                requestPermissions(new String[] { LoriePreferences.RUN_COMMAND }, REQUEST_RUN_COMMAND);
+            }
+        }
+        if (enable == termuxBound)
+            return;
+
+        if (enable) {
+            try {
+                termuxBound = bindService(new Intent().setClassName("com.termux", "com.termux.app.RunCommandService"),
+                        termuxConnection, BIND_AUTO_CREATE | BIND_IMPORTANT);
+            } catch (SecurityException e) {
+                Log.e("MainActivity", "failed to bind to Termux", e);
+            }
+        } else {
+            unbindService(termuxConnection);
+            termuxBound = false;
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != REQUEST_RUN_COMMAND || grantResults.length == 0)
+            return;
+
+        if (grantResults[0] == PERMISSION_GRANTED)
+            boostTermux();
+        else
+            systemDialog()
+                    .setMessage("Without the permission to run commands in Termux it can not be kept from slowing down. Disable this preference?")
+                    .setPositiveButton("Disable", (dialog, which) -> prefs.boostTermux.put(false))
+                    .setNegativeButton("Keep", null)
+                    .show();
+    }
+
+    @Override
+    protected void onStart() {
+        super.onStart();
+        isStarted = true;
+        if (!redirected)
+            boostTermux();
+    }
+
+    @Override
+    protected void onStop() {
+        isStarted = false;
+        if (termuxBound) {
+            unbindService(termuxConnection);
+            termuxBound = false;
+        }
+        super.onStop();
     }
 
     @Override
@@ -880,7 +965,42 @@ public class MainActivity extends AppCompatActivity {
             getLorieView().sendSurface();
         positionNoServerSignal();
         findViewById(R.id.no_server_signal).setVisibility(stalled ? View.VISIBLE : View.GONE);
+        if (stalled && !wasStalled)
+            offerToBoostTermux();
+        wasStalled = stalled;
         handler.postDelayed(serverWatchdog, SERVER_WATCHDOG_INTERVAL_MS);
+    }
+
+    // Looks like the dialogs of the system
+    private android.app.AlertDialog.Builder systemDialog() {
+        return new android.app.AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert);
+    }
+
+    // A server of Termux stops responding when Android freezes Termux in the background.
+    private void offerToBoostTermux() {
+        if (prefs.boostTermux.get() || prefs.boostTermuxDoNotOffer.get() || boostTermuxOffered
+                || isInPictureInPictureMode || !isServerOfTermux())
+            return;
+
+        android.app.AlertDialog.Builder builder = systemDialog();
+        CheckBox doNotShowAgain = new CheckBox(builder.getContext());
+        doNotShowAgain.setText("Do not show again");
+        FrameLayout frame = new FrameLayout(builder.getContext());
+        int padding = (int) (20 * getResources().getDisplayMetrics().density);
+        frame.setPadding(padding, 0, padding, 0);
+        frame.addView(doNotShowAgain);
+
+        boostTermuxOffered = true;
+        builder.setMessage("The X server does not respond, Android may have frozen Termux. Enable \"" + getString(R.string.lorie_pref_boostTermux) + "\"?")
+                .setView(frame)
+                .setPositiveButton("Enable", (dialog, which) -> {
+                    askedToRunTermuxCommands = false;
+                    prefs.boostTermux.put(true);
+                    boostTermux();
+                })
+                .setNegativeButton("No", (dialog, which) -> prefs.boostTermuxDoNotOffer.put(doNotShowAgain.isChecked()))
+                .setOnDismissListener(dialog -> boostTermuxOffered = false)
+                .show();
     }
 
     @Override
@@ -1359,6 +1479,7 @@ public class MainActivity extends AppCompatActivity {
                 return;
             }
 
+            boostTermux();
             setTerminalToolbarView();
             findViewById(R.id.mouse_buttons).setVisibility(prefs.showMouseHelper.get() && "1".equals(prefs.touchMode.get()) && connected ? View.VISIBLE : View.GONE);
             findViewById(R.id.stub).setVisibility(connected?View.INVISIBLE:View.VISIBLE);

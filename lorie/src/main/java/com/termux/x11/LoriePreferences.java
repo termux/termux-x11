@@ -22,6 +22,7 @@ import android.animation.Animator;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.ObjectAnimator;
 import android.animation.ValueAnimator;
+import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.view.ContextThemeWrapper;
@@ -36,6 +37,8 @@ import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.core.graphics.ColorUtils;
+import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.preference.EditTextPreference;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
@@ -70,6 +73,7 @@ import android.view.InputDevice;
 import android.view.LayoutInflater;
 import android.view.MenuItem;
 import android.view.View;
+import android.widget.SeekBar;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
@@ -146,6 +150,19 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
         if (actionBar != null) {
             actionBar.setDisplayHomeAsUpEnabled(true);
             actionBar.setHomeButtonEnabled(true);
+        }
+
+        TypedArray system = new ContextThemeWrapper(this, android.R.style.Theme_DeviceDefault_Settings)
+                .obtainStyledAttributes(new int[]{android.R.attr.colorBackground});
+        ColorDrawable background = new ColorDrawable(system.getColor(0, Color.BLACK));
+        system.recycle();
+        getWindow().setBackgroundDrawable(background);
+        getWindow().setStatusBarColor(background.getColor());
+        new WindowInsetsControllerCompat(getWindow(), getWindow().getDecorView())
+                .setAppearanceLightStatusBars(ColorUtils.calculateLuminance(background.getColor()) > 0.5);
+        if (actionBar != null) {
+            actionBar.setBackgroundDrawable(new ColorDrawable(background.getColor()));
+            actionBar.setElevation(0);
         }
 
         Uri ENABLED_ACCESSIBILITY_SERVICES = Settings.Secure.getUriFor(Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
@@ -266,6 +283,27 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
                         highlight(key);
                 }, 400);
             }
+        }
+
+        @Override
+        public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
+            super.onViewCreated(view, savedInstanceState);
+            getListView().addOnChildAttachStateChangeListener(new RecyclerView.OnChildAttachStateChangeListener() {
+                @Override
+                public void onChildViewAttachedToWindow(@NonNull View child) {
+                    View seekBar = child.findViewById(androidx.preference.R.id.seekbar);
+                    if (seekBar != null)
+                        try {
+                            // The thick slider of the Samsung settings, SEM_MODE_EXPAND
+                            SeekBar.class.getMethod("semSetMode", int.class).invoke(seekBar, 5);
+                        } catch (ReflectiveOperationException e) {
+                            Log.d("LoriePreferences", "Not a Samsung slider", e);
+                        }
+                }
+
+                @Override
+                public void onChildViewDetachedFromWindow(@NonNull View child) {}
+            });
         }
 
         /** @noinspection SameParameterValue*/

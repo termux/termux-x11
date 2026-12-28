@@ -86,6 +86,7 @@ typedef struct {
     Bool dri3;
 
     uint64_t vblank_interval;
+    uint64_t pendingFlip;
     struct xorg_list vblank_queue;
     uint64_t current_msc;
 
@@ -469,6 +470,7 @@ static miPointerScreenFuncRec loriePointerCursorFuncs = {
 };
 
 static void loriePerformVblanks(void);
+static void lorieFinishFlip(void);
 static void lorieCollectDamage(void);
 
 static void lorieRequestLockTake(void) {
@@ -567,6 +569,7 @@ static Bool lorieRedraw(__unused ClientPtr pClient, __unused void *closure) {
 
     lorieRequestLockRelease();
     pvfb->current_msc++;
+    lorieFinishFlip();
     loriePerformVblanks();
 
     pvfb->state->waitForNextFrame = false;
@@ -678,7 +681,9 @@ static Bool lorieRRScreenSetSize(ScreenPtr pScreen, CARD16 width, CARD16 height,
     PixmapPtr oldPixmap, newPixmap;
     BoxRec box = { 0, 0, width, height };
 
-    // Drain all pending vblanks.
+    // Drain all pending vblanks. Finishing a flip may start the next one.
+    while (pvfb->pendingFlip)
+        lorieFinishFlip();
     loriePerformVblanks();
 
     // Restore root window pixmap.
@@ -928,6 +933,31 @@ static void loriePresentAbortVblank(__unused RRCrtcPtr crtc, uint64_t id, __unus
     }
 }
 
+// Makes the renderer draw the current root window pixmap from now on. It holds state->lock while the GPU reads
+// a buffer, so once this returns the buffer shown before is free and can be given back to its client.
+static void lorieShowRootPixmap(void) {
+    PixmapPtr root = pScreenPtr && pScreenPtr->root ? pScreenPtr->GetWindowPixmap(pScreenPtr->root) : NULL;
+    LorieBuffer *buffer = LORIE_BUFFER_FROM_PIXMAP(root);
+    if (!buffer)
+        return;
+
+    if (!pvfb->requestLockHeld)
+        pthread_mutex_lock(&pvfb->state->lock);
+    pvfb->state->rootWindowTextureID = LorieBuffer_description(buffer)->id;
+    if (!pvfb->requestLockHeld)
+        pthread_mutex_unlock(&pvfb->state->lock);
+}
+
+// Completes the flip waiting for the next frame, if there is one.
+static void lorieFinishFlip(void) {
+    uint64_t id = pvfb->pendingFlip;
+    if (!id)
+        return;
+
+    pvfb->pendingFlip = 0;
+    present_event_notify(id, GetTimeInMicros(), pvfb->current_msc);
+}
+
 static void loriePerformVblanks(void) {
     struct vblank *vblank, *tmp;
     xorg_list_for_each_entry_safe(vblank, tmp, &pvfb->vblank_queue, link) {
@@ -959,18 +989,18 @@ Bool loriePresentFlip(__unused RRCrtcPtr crtc, __unused uint64_t event_id, __unu
     return TRUE;
 }
 
-void loriePresentAfterFlip(__unused RRCrtcPtr crtc, uint64_t event_id, uint64_t ust, uint64_t target_msc, __unused PixmapPtr pixmap) {
+void loriePresentAfterFlip(__unused RRCrtcPtr crtc, uint64_t event_id, __unused uint64_t ust, __unused uint64_t target_msc, __unused PixmapPtr pixmap) {
     // X server was patched to call this function right after finishing all present_flip shenanigans
-    // Since we do not invoke DRM API or anything similar we do not need to implement this as callback
-    // For some reason calling present_event_notify in BlockHandler or as QueueWorkProc/eventfd callback
-    // adds some delay which may be easily avoided this way.
     static BoxRec box = { 0, 0, 1, 1 }; // lorieRedraw only checks if it is empty or not.
     RegionReset(DamageRegion(pvfb->damage), &box);
-    pvfb->current_msc = min(pvfb->current_msc + 1, target_msc);
-    present_event_notify(event_id, ust, pvfb->current_msc);
+    lorieShowRootPixmap();
+    // Only flips which wait for the screen get here, PresentCapabilityAsync is not announced.
+    // The picture gets to the screen with the next frame, so lorieRedraw completes the flip.
+    pvfb->pendingFlip = event_id;
 }
 
 void loriePresentUnflip(__unused ScreenPtr screen, uint64_t event_id) {
+    lorieShowRootPixmap();
     present_event_notify(event_id, 0, 0);
 }
 

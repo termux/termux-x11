@@ -940,6 +940,12 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
 
     // We should signal X server to not use root window while we actively copy it
     lockServerState(this);
+    if (rootWindowTextureID != desc->id) {
+        // The X server flipped to another buffer while this one was waiting for the lock and may have already given
+        // it back to its client. Start over with the new one.
+        pthread_mutex_unlock(&lock);
+        return;
+    }
     if (drawRequested)
         lorieSyncRootForGpu(desc->id);
     drawRequested = FALSE;

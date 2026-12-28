@@ -388,7 +388,7 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
                     prefs().enableAccessibilityServiceAutomatically.get() ||
                     KeyInterceptor.isLaunched()), false);
             setEnabled("enableAccessibilityServiceAutomatically", prefs().enableAccessibilityServiceAutomatically.get() ||
-                    (KeyInterceptor.isLaunched() && !prefs().dexMetaKeyCapture.get()));
+                    (requireContext().checkSelfPermission(WRITE_SECURE_SETTINGS) == PERMISSION_GRANTED && !prefs().dexMetaKeyCapture.get()));
             setEnabled("filterOutWinkey", prefs().enableAccessibilityServiceAutomatically.get() || KeyInterceptor.isLaunched());
 
             boolean displayStretchEnabled = "exact".contentEquals(prefs().displayResolutionMode.get()) || "custom".contentEquals(prefs().displayResolutionMode.get());

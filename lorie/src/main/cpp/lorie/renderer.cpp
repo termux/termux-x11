@@ -479,6 +479,10 @@ void Renderer::setWindow(ANativeWindow* newWin, jobject jsfc) {
         pthread_cond_wait(&stateChangeFinishCond, &stateLock);
 
     pthread_mutex_unlock(&stateLock);
+
+    // The expected size was dropped above, and the view may have been written before the window came.
+    if (newWin)
+        applyView();
 }
 
 void Renderer::releaseWinAndSurface(ANativeWindow** anw, jobject* jsfc, EGLSurface *esfc) {

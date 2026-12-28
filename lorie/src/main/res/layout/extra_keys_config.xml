@@ -12,20 +12,29 @@
         android:id="@+id/extra_keys_config"
         android:layout_width="fill_parent"
         android:layout_height="wrap_content"
+        android:layout_weight="1"
         android:gravity="top|start"
         android:inputType="textMultiLine"
-        android:lines="10"
-        android:minLines="5"
-        android:textSize="16sp"
+        android:minLines="3"
+        android:maxLines="14"
+        android:textSize="18sp"
         android:scrollHorizontally="true"
         android:scrollbars="vertical"
         android:autofillHints=""
         tools:ignore="LabelFor" />
-    <TextView
-        android:id="@+id/extra_keys_config_description"
-        android:text="@string/extra_keys_config_desc"
-        android:textSize="18sp"
+    <ScrollView
         android:layout_width="match_parent"
-        android:layout_height="wrap_content" />
+        android:layout_height="120dp"
+        android:scrollbarStyle="outsideOverlay"
+        android:fadeScrollbars="false"
+        android:requiresFadingEdge="vertical"
+        android:fadingEdgeLength="40dp">
+        <TextView
+            android:id="@+id/extra_keys_config_description"
+            android:text="@string/extra_keys_config_desc"
+            android:textSize="16sp"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content" />
+    </ScrollView>
 
 </LinearLayout>

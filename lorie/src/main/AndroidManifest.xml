@@ -49,6 +49,7 @@
             android:theme="@style/Theme.AppCompat.DayNight"
             android:excludeFromRecents="true"
             android:name=".LoriePreferences"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation"
             android:taskAffinity=".LoriePreferences"
             android:launchMode="singleTask"
             android:supportsPictureInPicture="false"

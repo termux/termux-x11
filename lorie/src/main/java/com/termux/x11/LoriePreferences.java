@@ -27,6 +27,7 @@ import androidx.annotation.Keep;
 import androidx.annotation.NonNull;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import androidx.preference.EditTextPreference;
 import androidx.preference.ListPreference;
 import androidx.preference.Preference;
 
@@ -38,7 +39,6 @@ import android.os.RemoteException;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.ActionBar;
-import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.preference.PreferenceDataStore;
 import androidx.preference.PreferenceFragmentCompat;
@@ -58,9 +58,11 @@ import android.text.style.StyleSpan;
 import android.util.Log;
 import android.util.TypedValue;
 import android.view.InputDevice;
+import android.view.LayoutInflater;
 import android.view.MenuItem;
 import android.view.View;
 import android.widget.EditText;
+import android.widget.FrameLayout;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -548,8 +550,9 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
         @Override
         public void onDisplayPreferenceDialog(@NonNull Preference preference) {
             if ("extra_keys_config".contentEquals(preference.getKey())) {
+                android.app.AlertDialog.Builder builder = LorieApp.systemDialog(requireContext());
                 @SuppressLint("InflateParams")
-                View view = getLayoutInflater().inflate(R.layout.extra_keys_config, null, false);
+                View view = LayoutInflater.from(builder.getContext()).inflate(R.layout.extra_keys_config, null, false);
                 EditText config = view.findViewById(R.id.extra_keys_config);
                 config.setTypeface(Typeface.MONOSPACE);
                 config.setText(prefs().extra_keys_config.get());
@@ -557,8 +560,7 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
                 desc.setLinksClickable(true);
                 desc.setText(R.string.extra_keys_config_desc);
                 desc.setMovementMethod(LinkMovementMethod.getInstance());
-                new android.app.AlertDialog.Builder(getActivity())
-                        .setView(view)
+                builder.setView(view)
                         .setTitle("Extra keys config")
                         .setPositiveButton("OK",
                                 (dialog, whichButton) -> {
@@ -570,6 +572,37 @@ public class LoriePreferences extends AppCompatActivity implements PreferenceFra
                                 (dialog, whichButton) -> prefs().extra_keys_config.put(TermuxX11ExtraKeys.DEFAULT_IVALUE_EXTRA_KEYS))
                         .setNegativeButton("Cancel", (dialog, whichButton) -> dialog.dismiss())
                         .create()
+                        .show();
+            } else if (preference instanceof ListPreference) {
+                ListPreference list = (ListPreference) preference;
+                LorieApp.systemDialog(requireContext())
+                        .setTitle(list.getTitle())
+                        .setSingleChoiceItems(list.getEntries(), list.findIndexOfValue(list.getValue()), (dialog, which) -> {
+                            String value = list.getEntryValues()[which].toString();
+                            if (list.callChangeListener(value))
+                                list.setValue(value);
+                            dialog.dismiss();
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
+                        .show();
+            } else if (preference instanceof EditTextPreference) {
+                EditTextPreference edit = (EditTextPreference) preference;
+                android.app.AlertDialog.Builder builder = LorieApp.systemDialog(requireContext());
+                EditText text = new EditText(builder.getContext());
+                text.setSingleLine();
+                text.setText(edit.getText());
+                FrameLayout frame = new FrameLayout(builder.getContext());
+                int padding = (int) (20 * getResources().getDisplayMetrics().density);
+                frame.setPadding(padding, 0, padding, 0);
+                frame.addView(text);
+                builder.setTitle(edit.getTitle())
+                        .setView(frame)
+                        .setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                            String value = text.getText().toString();
+                            if (edit.callChangeListener(value))
+                                edit.setText(value);
+                        })
+                        .setNegativeButton(android.R.string.cancel, null)
                         .show();
             } else super.onDisplayPreferenceDialog(preference);
         }

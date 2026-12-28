@@ -45,13 +45,25 @@ android {
     buildFeatures.buildConfig true
 }
 
+// Hidden Android classes to compile against, they must not get into the APK
+def compileStub = tasks.register('compileStub', JavaCompile) {
+    source = file('src/stub/java')
+    classpath = files(androidComponents.sdkComponents.bootClasspath)
+    destinationDirectory = layout.buildDirectory.dir('stub')
+    sourceCompatibility = targetCompatibility = '1.9'
+}
+def stubJar = tasks.register('stubJar', Jar) {
+    from compileStub
+    archiveBaseName = 'stub'
+}
+
 dependencies {
     //noinspection DifferentStdlibGradleVersion
 
     implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk8:2.5.0"
     implementation 'androidx.lifecycle:lifecycle-viewmodel-ktx:2.11.0'
     implementation 'androidx.preference:preference:1.2.1'
-    compileOnly project(':shell-loader:stub')
+    compileOnly files(stubJar)
 }
 afterEvaluate {
     tasks.register("generatePrefs") {

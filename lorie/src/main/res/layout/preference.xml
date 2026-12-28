@@ -63,16 +63,6 @@
             android:maxLines="10"
             style="@style/PreferenceSummaryTextStyle"/>
 
-        <ImageButton
-            android:id="@+id/button"
-            android:layout_width="64dp"
-            android:layout_height="match_parent"
-            android:layout_alignParentEnd="true"
-            android:layout_centerVertical="true"
-            android:src="@drawable/lorie_ic_settings"
-            android:clickable="false"
-            android:background="@android:color/transparent" />
-
     </RelativeLayout>
 
     <LinearLayout

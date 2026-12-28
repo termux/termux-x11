@@ -2,11 +2,22 @@ package com.termux.x11.utils;
 
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.AccessibilityServiceInfo;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.os.Build;
 import android.os.Handler;
 import android.os.Looper;
 import android.provider.Settings;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.method.LinkMovementMethod;
+import android.text.style.ClickableSpan;
 import android.view.KeyEvent;
+import android.view.View;
 import android.view.accessibility.AccessibilityEvent;
+import android.widget.TextView;
+import android.widget.Toast;
 
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
@@ -37,17 +48,31 @@ public class KeyInterceptor extends AccessibilityService {
             Settings.Secure.putString(activity.getContentResolver(), Settings.Secure.ACCESSIBILITY_ENABLED, "1");
             launchedAutomatically = true;
         } catch (SecurityException e) {
-            new AlertDialog.Builder(activity)
-                    .setTitle("Permission denied")
-                    .setMessage("Android requires WRITE_SECURE_SETTINGS permission to start accessibility service automatically.\n" +
-                            "Please, launch this command using ADB:\n" +
-                            "adb shell pm grant " + activity.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS")
-                    .setNegativeButton("OK", null)
-                    .create()
-                    .show();
-
+            showPermissionDeniedDialog(activity);
             activity.prefs.enableAccessibilityServiceAutomatically.put(false);
         }
+    }
+
+    public static void showPermissionDeniedDialog(@NonNull Context context) {
+        String command = "adb shell pm grant " + context.getPackageName() + " android.permission.WRITE_SECURE_SETTINGS";
+        SpannableString message = new SpannableString("Android requires WRITE_SECURE_SETTINGS permission to start accessibility service automatically.\n" +
+                "Please, launch this command using ADB (tap to copy):\n" + command);
+        message.setSpan(new ClickableSpan() {
+            @Override
+            public void onClick(@NonNull View widget) {
+                context.getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(null, command));
+                // Since Android 13 the system reports copying itself
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU)
+                    Toast.makeText(context, "Copied to clipboard", Toast.LENGTH_SHORT).show();
+            }
+        }, message.length() - command.length(), message.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+
+        AlertDialog dialog = new AlertDialog.Builder(context)
+                .setTitle("Permission denied")
+                .setMessage(message)
+                .setNegativeButton("OK", null)
+                .show();
+        ((TextView) dialog.findViewById(android.R.id.message)).setMovementMethod(LinkMovementMethod.getInstance());
     }
 
     public static void shutdown(boolean onlyIfEnabledAutomatically) {

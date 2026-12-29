@@ -54,6 +54,7 @@ import com.termux.x11.input.InputStub;
 import com.termux.x11.utils.SamsungDexUtils;
 
 import java.util.Set;
+import java.util.function.LongConsumer;
 import java.util.regex.PatternSyntaxException;
 
 import static java.nio.charset.StandardCharsets.UTF_8;
@@ -71,6 +72,16 @@ public class LorieView extends FrameLayout implements InputStub {
         void inputTransformChanged(int screenWidth, int screenHeight, Matrix inputTransform);
     }
 
+    // It is used in native code
+    @Keep private void clientConnectedStateChanged() {
+        connectionListener.run();
+    }
+
+    // It is used in native code
+    @Keep private void serverHeartbeat(long uptimeMillis) {
+        heartbeatListener.accept(uptimeMillis);
+    }
+
     private ClipboardManager clipboard;
     private long lastClipboardTimestamp = System.currentTimeMillis();
     private long mNativeContext;
@@ -78,6 +89,8 @@ public class LorieView extends FrameLayout implements InputStub {
     private boolean hardwareKbdScancodesWorkaround = false;
     private final InputMethodManager mIMM = (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
     private final MainActivity activity = MainActivity.findActivity(getContext());
+    private Runnable connectionListener = () -> {};
+    private LongConsumer heartbeatListener = uptimeMillis -> {};
     private Callback mCallback;
     private final Point p = new Point();
     private final Rect contentInsets = new Rect();
@@ -423,6 +436,11 @@ public class LorieView extends FrameLayout implements InputStub {
         Choreographer.getInstance().removeFrameCallback(cursorPlacer);
         nativeDestroy(mNativeContext);
         mNativeContext = 0;
+    }
+
+    public void setServerListeners(Runnable connectionChanged, LongConsumer heartbeat) {
+        connectionListener = connectionChanged != null ? connectionChanged : () -> {};
+        heartbeatListener = heartbeat != null ? heartbeat : uptimeMillis -> {};
     }
 
     public void setCallback(Callback callback) {

@@ -37,9 +37,8 @@ static int64_t nowMs() {
 
 static struct {
     jclass self;
-    jmethodID clientConnectedStateChanged, resetIme, setRendererViewport;
-    jfieldID lastServerHeartbeat;
-} MainActivity = {nullptr};
+    jmethodID clientConnectedStateChanged, serverHeartbeat, resetIme, setRendererViewport;
+} LorieViewClass = {nullptr};
 
 static struct {
     jclass self;
@@ -67,7 +66,6 @@ struct LorieViewResources {
             .followCursorPan = true };
     JNIEnv* env = nullptr;    // GUI-thread JNIEnv. Must be used only in GUI thread.
     jobject thiz = nullptr;   // global ref to the owning LorieView
-    jobject activity = nullptr; // global ref to the owning MainActivity
     volatile int connFd = -1;
     bool destroyed = true;
 
@@ -152,11 +150,10 @@ static jlong nativeInit(JNIEnv *env, jobject thiz) {
         CharBuffer.self = FindClassOrDie(env,  "java/nio/CharBuffer");
         CharBuffer.toString = FindMethodOrDie(env, CharBuffer.self, "toString", "()Ljava/lang/String;", JNI_FALSE);
 
-        MainActivity.self = FindClassOrDie(env,  "com/termux/x11/MainActivity");
-        MainActivity.clientConnectedStateChanged = FindMethodOrDie(env, MainActivity.self, "clientConnectedStateChanged", "()V", JNI_FALSE);
-        MainActivity.lastServerHeartbeat = env->GetFieldID(MainActivity.self, "lastServerHeartbeat", "J");
-        MainActivity.resetIme = FindMethodOrDie(env, env->GetObjectClass(thiz), "resetIme", "()V", JNI_FALSE);
-        MainActivity.setRendererViewport = FindMethodOrDie(env, env->GetObjectClass(thiz), "setRendererViewport", "(IIIIFFFF)V", JNI_FALSE);
+        LorieViewClass.clientConnectedStateChanged = FindMethodOrDie(env, env->GetObjectClass(thiz), "clientConnectedStateChanged", "()V", JNI_FALSE);
+        LorieViewClass.serverHeartbeat = FindMethodOrDie(env, env->GetObjectClass(thiz), "serverHeartbeat", "(J)V", JNI_FALSE);
+        LorieViewClass.resetIme = FindMethodOrDie(env, env->GetObjectClass(thiz), "resetIme", "()V", JNI_FALSE);
+        LorieViewClass.setRendererViewport = FindMethodOrDie(env, env->GetObjectClass(thiz), "setRendererViewport", "(IIIIFFFF)V", JNI_FALSE);
     }
 
     return (jlong) (intptr_t) new (malloc(sizeof(LorieViewResources))) LorieViewResources(env, thiz);
@@ -169,11 +166,6 @@ LorieViewResources::LorieViewResources(JNIEnv *callerEnv, jobject view) {
     callerEnv->GetJavaVM(&vm);
     vm->AttachCurrentThread(&env, nullptr);
     thiz = env->NewGlobalRef(view);
-
-    jfieldID activityField = env->GetFieldID(env->GetObjectClass(view), "activity", "Lcom/termux/x11/MainActivity;");
-    jobject a = env->GetObjectField(view, activityField);
-    if (a)
-        activity = env->NewGlobalRef(a);
 
     connect(-1);
 }
@@ -192,11 +184,6 @@ LorieViewResources::~LorieViewResources() {
     if (thiz) {
         env->DeleteGlobalRef(thiz);
         thiz = nullptr;
-    }
-
-    if (activity) {
-        env->DeleteGlobalRef(activity);
-        activity = nullptr;
     }
 }
 
@@ -222,8 +209,7 @@ int LorieViewResources::xcallback(int fd, int events) {
         connFd = -1;
         setState(nullptr);
         log(DEBUG, "disconnected");
-        if (activity)
-            env->CallVoidMethod(activity, MainActivity.clientConnectedStateChanged);
+        env->CallVoidMethod(thiz, LorieViewClass.clientConnectedStateChanged);
         return 1;
     }
 
@@ -284,17 +270,16 @@ int LorieViewResources::xcallback(int fd, int events) {
                     if (!state)
                         break;
                     state->shown.reported = false;
-                    env->CallVoidMethod(thiz, MainActivity.setRendererViewport,state->shown.x, state->shown.y, state->shown.width, state->shown.height,
+                    env->CallVoidMethod(thiz, LorieViewClass.setRendererViewport,state->shown.x, state->shown.y, state->shown.width, state->shown.height,
                                         state->shown.sourceLeft, state->shown.sourceTop, state->shown.sourceWidth, state->shown.sourceHeight);
                     break;
                 }
                 case EVENT_WINDOW_FOCUS_CHANGED: {
-                    env->CallVoidMethod(thiz, MainActivity.resetIme);
+                    env->CallVoidMethod(thiz, LorieViewClass.resetIme);
                     break;
                 }
                 case EVENT_HEARTBEAT: {
-                    if (activity)
-                        env->SetLongField(activity, MainActivity.lastServerHeartbeat, nowMs());
+                    env->CallVoidMethod(thiz, LorieViewClass.serverHeartbeat, (jlong) nowMs());
                     break;
                 }
                 case EVENT_SYNC_REPLY: {
@@ -525,7 +510,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __unused void *reserved) {
                 auto* r = (LorieViewResources*) ptr;
                 if (r && r->connFd != -1) {
                     if (which_button > 0)
-                        env->CallVoidMethod(r->thiz, MainActivity.resetIme);
+                        env->CallVoidMethod(r->thiz, LorieViewClass.resetIme);
                     sendEvent(r, .mouse = { .t = EVENT_MOUSE, .x = x, .y = y, .detail = (uint8_t) which_button, .down = button_down, .relative = relative });
                 }
             }},
@@ -539,7 +524,7 @@ JNIEXPORT jint JNI_OnLoad(JavaVM *vm, __unused void *reserved) {
                 lastInputTimestampMs = nowMs();
                 auto* r = (LorieViewResources*) ptr;
                 if (r && r->connFd != -1) {
-                    env->CallVoidMethod(r->thiz, MainActivity.resetIme);
+                    env->CallVoidMethod(r->thiz, LorieViewClass.resetIme);
                     sendEvent(r, .stylus = { .t = EVENT_STYLUS, .x = x, .y = y, .pressure = (uint16_t) pressure, .tilt_x = (int8_t) tilt_x, .tilt_y = (int8_t) tilt_y, .orientation = (int16_t) orientation, .buttons = (uint8_t) buttons, .eraser = eraser, .mouse = mouse });
                 }
             }},

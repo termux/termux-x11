@@ -355,6 +355,15 @@ public class MainActivity extends AppCompatActivity {
                 Log.e("MainActivity", "Failed to hand the cursor surface over to the X server", e);
             }
         });
+        lorieView.setKeyHandlers(this::handleKey, keys -> {
+            if (mExtraKeys != null)
+                mExtraKeys.withoutCtrlAlt(keys);
+            else
+                keys.run();
+        }, () -> {
+            if (useTermuxEKBarBehaviour && mExtraKeys != null)
+                mExtraKeys.unsetSpecialKeys();
+        });
         lorieView.setServerListeners(this::clientConnectedStateChanged, uptimeMillis -> lastServerHeartbeat = uptimeMillis);
         mLorieKeyListener = (v, k, e) -> {
             InputDevice dev = e.getDevice();

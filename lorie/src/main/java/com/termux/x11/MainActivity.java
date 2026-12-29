@@ -113,7 +113,7 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable screenIdleTimeoutCheck = this::checkScreenIdleTimeout;
     private static final long SERVER_WATCHDOG_INTERVAL_MS = 200, SERVER_HEARTBEAT_TIMEOUT_MS = 3000;
     private final Runnable serverWatchdog = this::checkServerHeartbeat;
-    @Keep private long lastServerHeartbeat;
+    private long lastServerHeartbeat;
     private boolean surfacePending;
     private long lastServerWatchdogRun;
     /** Aspect ratios outside of the range the device is configured with are rejected by the system. */
@@ -333,6 +333,7 @@ public class MainActivity extends AppCompatActivity {
         View lorieParent = (View) lorieView.getParent();
 
         mInputHandler = new TouchInputHandler(this, new InputEventSender(this, lorieView));
+        lorieView.setServerListeners(this::clientConnectedStateChanged, uptimeMillis -> lastServerHeartbeat = uptimeMillis);
         mLorieKeyListener = (v, k, e) -> {
             InputDevice dev = e.getDevice();
             boolean result = mInputHandler.sendKeyEvent(e);

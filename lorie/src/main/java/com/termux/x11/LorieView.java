@@ -54,6 +54,7 @@ import com.termux.x11.input.InputStub;
 import com.termux.x11.utils.SamsungDexUtils;
 
 import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.LongConsumer;
 import java.util.regex.PatternSyntaxException;
 
@@ -89,6 +90,7 @@ public class LorieView extends FrameLayout implements InputStub {
     private boolean hardwareKbdScancodesWorkaround = false;
     private final InputMethodManager mIMM = (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
     private final MainActivity activity = MainActivity.findActivity(getContext());
+    private Consumer<Surface> surfaceConsumer = surface -> {}, cursorSurfaceConsumer = surface -> {};
     private Runnable connectionListener = () -> {};
     private LongConsumer heartbeatListener = uptimeMillis -> {};
     private Callback mCallback;
@@ -373,7 +375,7 @@ public class LorieView extends FrameLayout implements InputStub {
         @Override public void surfaceCreated(@NonNull SurfaceHolder holder) {}
 
         @Override public void surfaceChanged(@NonNull SurfaceHolder holder, int f, int width, int height) {
-            activity.windowChanged(holder.getSurface());
+            surfaceConsumer.accept(holder.getSurface());
             width = getMeasuredWidth();
             height = getMeasuredHeight();
 
@@ -382,18 +384,18 @@ public class LorieView extends FrameLayout implements InputStub {
         }
 
         @Override public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
-            activity.windowChanged(null);
+            surfaceConsumer.accept(null);
         }
     };
     private final SurfaceHolder.Callback mCursorSurfaceCallback = new SurfaceHolder.Callback() {
         @Override public void surfaceCreated(@NonNull SurfaceHolder holder) {}
 
         @Override public void surfaceChanged(@NonNull SurfaceHolder holder, int f, int width, int height) {
-            activity.cursorWindowChanged(holder.getSurface());
+            cursorSurfaceConsumer.accept(holder.getSurface());
         }
 
         @Override public void surfaceDestroyed(@NonNull SurfaceHolder holder) {
-            activity.cursorWindowChanged(null);
+            cursorSurfaceConsumer.accept(null);
         }
     };
 
@@ -438,6 +440,11 @@ public class LorieView extends FrameLayout implements InputStub {
         mNativeContext = 0;
     }
 
+    public void setSurfaceConsumers(Consumer<Surface> picture, Consumer<Surface> cursor) {
+        surfaceConsumer = picture != null ? picture : surface -> {};
+        cursorSurfaceConsumer = cursor != null ? cursor : surface -> {};
+    }
+
     public void setServerListeners(Runnable connectionChanged, LongConsumer heartbeat) {
         connectionListener = connectionChanged != null ? connectionChanged : () -> {};
         heartbeatListener = heartbeat != null ? heartbeat : uptimeMillis -> {};
@@ -452,8 +459,8 @@ public class LorieView extends FrameLayout implements InputStub {
     void sendSurface() {
         Surface surface = pictureView.getHolder().getSurface();
         Surface cursorSurface = cursorView.getHolder().getSurface();
-        activity.windowChanged(surface != null && surface.isValid() ? surface : null);
-        activity.cursorWindowChanged(cursorSurface != null && cursorSurface.isValid() ? cursorSurface : null);
+        surfaceConsumer.accept(surface != null && surface.isValid() ? surface : null);
+        cursorSurfaceConsumer.accept(cursorSurface != null && cursorSurface.isValid() ? cursorSurface : null);
         updateViewport();
     }
 

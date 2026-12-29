@@ -99,7 +99,8 @@ public class CmdEntryPoint extends ICmdEntryInterface.Stub {
         }
         handler.postDelayed(() -> {
             synchronized (this) { broadcastPending = false; }
-            sendBroadcast(intent);
+            // The app which knocks is running, even if the system still counts it as stopped.
+            sendBroadcast(new Intent(intent).addFlags(Intent.FLAG_INCLUDE_STOPPED_PACKAGES));
         }, 250);
     }
 

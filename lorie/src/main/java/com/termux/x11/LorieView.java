@@ -94,6 +94,7 @@ public class LorieView extends FrameLayout implements InputStub {
     private Consumer<Surface> surfaceConsumer = surface -> {}, cursorSurfaceConsumer = surface -> {};
     private Predicate<KeyEvent> keyHandler = event -> false;
     private Consumer<Runnable> ctrlAltSuppressor = Runnable::run;
+    private Runnable inputDevicesRefresher = () -> {};
     private Runnable textCommitListener = () -> {};
     private Runnable connectionListener = () -> {};
     private LongConsumer heartbeatListener = uptimeMillis -> {};
@@ -448,6 +449,10 @@ public class LorieView extends FrameLayout implements InputStub {
         textCommitListener = textCommitted != null ? textCommitted : () -> {};
     }
 
+    public void setInputDevicesRefresher(Runnable refresher) {
+        inputDevicesRefresher = refresher != null ? refresher : () -> {};
+    }
+
     public void setServerListeners(Runnable connectionChanged, LongConsumer heartbeat) {
         connectionListener = connectionChanged != null ? connectionChanged : () -> {};
         heartbeatListener = heartbeat != null ? heartbeat : uptimeMillis -> {};
@@ -777,7 +782,7 @@ public class LorieView extends FrameLayout implements InputStub {
         hardwareKbdScancodesWorkaround = p.hardwareKbdScancodesWorkaround.get();
         clipboardSyncEnabled = p.clipboardEnable.get();
         setClipboardSyncEnabled(mNativeContext, clipboardSyncEnabled, clipboardSyncEnabled);
-        activity.mInputHandler.refreshInputDevices();
+        inputDevicesRefresher.run();
     }
 
     // It is used in native code
@@ -835,7 +840,7 @@ public class LorieView extends FrameLayout implements InputStub {
         } else
             clipboard.removePrimaryClipChangedListener(clipboardListener);
 
-        activity.mInputHandler.refreshInputDevices();
+        inputDevicesRefresher.run();
     }
 
     @Override

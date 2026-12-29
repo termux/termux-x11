@@ -90,7 +90,7 @@ public class LorieView extends FrameLayout implements InputStub {
     private boolean clipboardSyncEnabled = false;
     private boolean hardwareKbdScancodesWorkaround = false;
     private final InputMethodManager mIMM = (InputMethodManager)getContext().getSystemService(Context.INPUT_METHOD_SERVICE);
-    private final MainActivity activity = MainActivity.findActivity(getContext());
+    private final Handler handler = new Handler(Looper.getMainLooper());
     private Consumer<Surface> surfaceConsumer = surface -> {}, cursorSurfaceConsumer = surface -> {};
     private Predicate<KeyEvent> keyHandler = event -> false;
     private Consumer<Runnable> ctrlAltSuppressor = Runnable::run;
@@ -98,6 +98,7 @@ public class LorieView extends FrameLayout implements InputStub {
     private Runnable textCommitListener = () -> {};
     private Runnable connectionListener = () -> {};
     private LongConsumer heartbeatListener = uptimeMillis -> {};
+    private Prefs prefs;
     private Callback mCallback;
     private final Point p = new Point();
     private final Rect contentInsets = new Rect();
@@ -540,7 +541,6 @@ public class LorieView extends FrameLayout implements InputStub {
     }
 
     void getDimensionsFromSettings(int width, int height) {
-        Prefs prefs = activity.prefs;
         int w = width;
         int h = height;
         switch(prefs.displayResolutionMode.get()) {
@@ -605,7 +605,7 @@ public class LorieView extends FrameLayout implements InputStub {
 
         if (getDisplay() == null || getDisplay().getDisplayId() == Display.DEFAULT_DISPLAY)
             name = "builtin";
-        else if (SamsungDexUtils.checkDeXEnabled(activity))
+        else if (SamsungDexUtils.checkDeXEnabled(getContext()))
             name = "dex";
         else
             name = "external";
@@ -617,7 +617,7 @@ public class LorieView extends FrameLayout implements InputStub {
     @SuppressWarnings("unused")
     private void setRendererViewport(int viewportLeft, int viewportTop, int viewportWidth, int viewportHeight,
                                             float sourceLeft, float sourceTop, float sourceWidth, float sourceHeight) {
-        MainActivity.handler.post(() -> {
+        handler.post(() -> {
             inputViewport.set(viewportLeft, viewportTop, viewportLeft + viewportWidth, viewportTop + viewportHeight);
             inputSourceLeft = sourceLeft;
             inputSourceTop = sourceTop;
@@ -665,8 +665,6 @@ public class LorieView extends FrameLayout implements InputStub {
     }
 
     private void updateViewport() {
-        Prefs prefs = activity.prefs;
-
         int surfaceW = getMeasuredWidth(), surfaceH = getMeasuredHeight();
         // Views the insets reserve room for are hidden while the dimensions are frozen.
         Rect insets = dimensionsFrozen ? NO_INSETS : contentInsets;
@@ -776,6 +774,7 @@ public class LorieView extends FrameLayout implements InputStub {
     ClipboardManager.OnPrimaryClipChangedListener clipboardListener = this::handleClipboardChange;
 
     public void reloadPreferences(Prefs p) {
+        prefs = p;
         String filtering = p.displayFilteringMode.get();
         setFiltering(mNativeContext, "nearest".equals(filtering) ? GLES20.GL_NEAREST : GLES20.GL_LINEAR);
         setFollowCursorPan(mNativeContext, p.zoomFollowsCursor.get());
@@ -783,6 +782,7 @@ public class LorieView extends FrameLayout implements InputStub {
         clipboardSyncEnabled = p.clipboardEnable.get();
         setClipboardSyncEnabled(mNativeContext, clipboardSyncEnabled, clipboardSyncEnabled);
         inputDevicesRefresher.run();
+        updateViewport();
     }
 
     // It is used in native code
@@ -845,7 +845,7 @@ public class LorieView extends FrameLayout implements InputStub {
 
     @Override
     public InputConnection onCreateInputConnection(EditorInfo outAttrs) {
-        if (activity.prefs.enforceCharBasedInput.get())
+        if (prefs.enforceCharBasedInput.get())
             outAttrs.inputType = InputType.TYPE_NULL;
         else
             outAttrs.inputType = InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS | InputType.TYPE_TEXT_VARIATION_NORMAL;

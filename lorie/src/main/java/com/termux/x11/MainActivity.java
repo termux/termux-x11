@@ -366,6 +366,7 @@ public class MainActivity extends AppCompatActivity {
         });
         lorieView.setInputDevicesRefresher(mInputHandler::refreshInputDevices);
         lorieView.setServerListeners(this::clientConnectedStateChanged, uptimeMillis -> lastServerHeartbeat = uptimeMillis);
+        lorieView.reloadPreferences(prefs);
         mLorieKeyListener = (v, k, e) -> {
             InputDevice dev = e.getDevice();
             boolean result = mInputHandler.sendKeyEvent(e);

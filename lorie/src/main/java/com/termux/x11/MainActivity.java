@@ -364,6 +364,7 @@ public class MainActivity extends AppCompatActivity {
             if (useTermuxEKBarBehaviour && mExtraKeys != null)
                 mExtraKeys.unsetSpecialKeys();
         });
+        lorieView.setInputDevicesRefresher(mInputHandler::refreshInputDevices);
         lorieView.setServerListeners(this::clientConnectedStateChanged, uptimeMillis -> lastServerHeartbeat = uptimeMillis);
         mLorieKeyListener = (v, k, e) -> {
             InputDevice dev = e.getDevice();

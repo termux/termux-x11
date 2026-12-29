@@ -333,6 +333,28 @@ public class MainActivity extends AppCompatActivity {
         View lorieParent = (View) lorieView.getParent();
 
         mInputHandler = new TouchInputHandler(this, new InputEventSender(this, lorieView));
+        // The X server draws into the surfaces itself.
+        lorieView.setSurfaceConsumers(surface -> {
+            // A stalled server would pile up surfaces, it gets the current one once it is back.
+            surfacePending = serverStalled();
+            if (service == null || surfacePending)
+                return;
+
+            try {
+                service.windowChanged(surface);
+            } catch (RemoteException e) {
+                Log.e("MainActivity", "Failed to hand the surface over to the X server", e);
+            }
+        }, surface -> {
+            if (service == null || serverStalled())
+                return;
+
+            try {
+                service.cursorWindowChanged(surface);
+            } catch (RemoteException e) {
+                Log.e("MainActivity", "Failed to hand the cursor surface over to the X server", e);
+            }
+        });
         lorieView.setServerListeners(this::clientConnectedStateChanged, uptimeMillis -> lastServerHeartbeat = uptimeMillis);
         mLorieKeyListener = (v, k, e) -> {
             InputDevice dev = e.getDevice();
@@ -731,31 +753,6 @@ public class MainActivity extends AppCompatActivity {
             }
         } catch (Exception e) {
             Log.e("MainActivity", "Something went wrong while we were establishing connection", e);
-        }
-    }
-
-    /** The X server draws into the surface itself. */
-    void windowChanged(Surface surface) {
-        // A stalled server would pile up surfaces, it gets the current one once it is back.
-        surfacePending = serverStalled();
-        if (service == null || surfacePending)
-            return;
-
-        try {
-            service.windowChanged(surface);
-        } catch (RemoteException e) {
-            Log.e("MainActivity", "Failed to hand the surface over to the X server", e);
-        }
-    }
-
-    void cursorWindowChanged(Surface surface) {
-        if (service == null || serverStalled())
-            return;
-
-        try {
-            service.cursorWindowChanged(surface);
-        } catch (RemoteException e) {
-            Log.e("MainActivity", "Failed to hand the cursor surface over to the X server", e);
         }
     }
 

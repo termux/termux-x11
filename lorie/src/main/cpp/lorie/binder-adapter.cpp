@@ -186,6 +186,20 @@ static AIBinder_Class *defineClass(const char *name) {
     return binder.AIBinder_Class_define(name, +[](void *args) -> void* { return args; }, +[](__unused void *data) {}, onTransact);
 }
 
+/* A proxy keeps the first class associated with it, so each interface gets exactly one */
+static AIBinder_Class *proxyClass(const char *name) {
+    static struct { char name[sizeof(Transaction::descriptor)]; AIBinder_Class *clazz; } classes[8];
+    for (auto &c : classes) {
+        if (!c.clazz) {
+            strlcpy(c.name, name, sizeof(c.name));
+            c.clazz = defineClass(c.name);
+        }
+        if (!strcmp(c.name, name))
+            return c.clazz;
+    }
+    return nullptr;
+}
+
 static bool load(void) {
     void *library = openLibrary("libbinder_ndk.so");
     if (!library)
@@ -221,7 +235,7 @@ static bool sendBroadcast(FILE *recording) {
         AStatus *status = nullptr;
         if (!target)
             return failed("no binder to send %s transaction %u to", t.descriptor, t.code);
-        if (!binder.AIBinder_associateClass(target, defineClass(t.descriptor)) || binder.AIBinder_prepareTransaction(target, &in) != STATUS_OK)
+        if (!binder.AIBinder_associateClass(target, proxyClass(t.descriptor)) || binder.AIBinder_prepareTransaction(target, &in) != STATUS_OK)
             return failed("cannot prepare %s transaction %u", t.descriptor, t.code);
         for (unsigned i = 0; i < t.count; i++)
             if (t.words[i] < 0)

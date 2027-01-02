@@ -363,6 +363,28 @@ static int preferences(int argc, char **argv, const char *apk) {
     return preferenceReply.code;
 }
 
+/* Waits until the child exits or is killed, reporting its state changes; returns -1 if waitpid fails */
+int lorieWaitChild(pid_t pid) {
+    int status;
+    do {
+        pid_t w = waitpid(pid, &status, 0);
+        if (w == -1) {
+            perror("waitpid");
+            return -1;
+        }
+
+        if (WIFEXITED(status))
+            printf("%d exited, status=%d\n", w, WEXITSTATUS(status));
+        else if (WIFSIGNALED(status))
+            printf("%d killed by signal %d\n", w, WTERMSIG(status));
+        else if (WIFSTOPPED(status))
+            printf("%d stopped by signal %d\n", w, WSTOPSIG(status));
+        else if (WIFCONTINUED(status))
+            printf("%d continued\n", w);
+    } while (!WIFEXITED(status) && !WIFSIGNALED(status));
+    return 0;
+}
+
 /* ICmdEntryInterface of the X server, what CmdEntryPoint implements in app_process */
 static bool serverTransact(uint32_t code, const lorieParcel *in, lorieParcel *out) {
     switch (code) {
@@ -486,6 +508,11 @@ __attribute__((visibility("default"))) int lorieMain(int argc, char **argv, cons
     const char *entryPoint = getenv("TERMUX_X11_LOADER_OVERRIDE_CMDENTRYPOINT_CLASS");
     if (!entryPoint && argc == 2 && !strcmp(argv[1], "--probe"))
         return probe(apk);
+    if (!entryPoint && argc >= 2 && !strcmp(argv[1], "--drm") && (argc == 2 || !strcmp(argv[2], "--"))) {
+        int lorieDrmMain(lorieTransport transport, const char *recording, const char *apk, char **command);
+        clientInfo info;
+        return clientInfoGet(apk, false, probeTransports, &info) ? lorieDrmMain(info.transport, info.untagged, apk, argc > 3 ? argv + 3 : NULL) : 1;
+    }
     if (entryPoint && !strcmp(entryPoint, "com.termux.x11.LoriePreferences$Receiver"))
         return preferences(argc, argv, apk);
     return entryPoint ? startAppProcess(argc, argv, apk) : startServer(argc, argv, apk);

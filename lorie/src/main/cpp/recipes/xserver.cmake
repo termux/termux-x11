@@ -293,6 +293,7 @@ add_library(Xlorie SHARED
         "lorie/activity/activity.cpp"
         "lorie/cmdentrypoint.cpp"
         "lorie/loader.c"
+        "lorie/drm/daemon.c"
         "lorie/binder-adapter.cpp"
         "lorie/utils.cpp"
         "lorie/workqueue.cpp")

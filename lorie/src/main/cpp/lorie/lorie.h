@@ -43,8 +43,15 @@ void lorieSendSharedServerState(int memfd);
 void lorieRegisterBuffer(LorieBuffer* buffer);
 void lorieUnregisterBuffer(LorieBuffer* buffer);
 bool lorieConnectionAlive(int fd);
-bool lorieStartRenderer(struct lorie_shared_server_state* shared, struct lorie_renderer_state** state);
+/* What the renderer calls back: shown region changed, the frame is about to be read from the given buffer, size of the picture in a padded buffer (optional) */
+typedef struct {
+    void (*shownChanged)(void);
+    void (*syncForGpu)(uint64_t id);
+    bool (*contentSize)(uint64_t id, int32_t *width, int32_t *height);
+} lorieRendererHost;
+bool lorieStartRenderer(struct lorie_shared_server_state* shared, struct lorie_renderer_state** state, const lorieRendererHost* host);
 void lorieWakeRenderer(void);
+void lorieViewChanged(void);
 void lorieSyncRootForGpu(uint64_t id);
 void lorieSendShownChanged(void);
 void lorieSetCursorVisible(Bool visible);
@@ -72,6 +79,7 @@ bool lorieStartServer(int argc, char **argv, JavaVM *vm, const lorieServerHost *
 int lorieCreateXConnection(void);
 int lorieCreateLogcatOutput(void);
 void lorieReportFatalError(const char *message);
+int lorieWaitChild(pid_t pid);
 /* Both take over the reference to the window */
 void lorieWindowChanged(ANativeWindow *window);
 void lorieCursorWindowChanged(ANativeWindow *window);
@@ -293,6 +301,7 @@ struct Renderer : lorie_renderer_state {
     pthread_cond_t stateChangeFinishCond{};
     pthread_spinlock_t bufferLock{};
     struct lorie_shared_server_state* shared = nullptr;
+    const lorieRendererHost* host = nullptr;
     GLuint cursorTexture = 0;
 
     GLuint g_texture_program = 0, gv_pos = 0, gv_coords = 0;
@@ -313,7 +322,7 @@ struct Renderer : lorie_renderer_state {
     uint64_t lastRequestedBufferId = 0;
     uint64_t uploadedBufferId = UINT64_MAX;
 
-    bool init(JavaVM* vm, struct lorie_shared_server_state* sharedState);
+    bool init(JavaVM* vm, struct lorie_shared_server_state* sharedState, const lorieRendererHost* rendererHost);
     bool initGl();
     void* initThread();
     bool needsLegacyDrawing();

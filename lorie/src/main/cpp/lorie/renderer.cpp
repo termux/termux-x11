@@ -153,7 +153,7 @@ void Renderer::reportViewport(int dstX, int dstY, int dstW, int dstH, float left
     shared->shown.sourceWidth = reportedSourceWidth = width;
     shared->shown.sourceHeight = reportedSourceHeight = height;
     if (!__atomic_exchange_n(&shared->shown.reported, 1, __ATOMIC_ACQ_REL))
-        lorieSendShownChanged();
+        host->shownChanged();
 }
 
 static const EGLint ctxattribs[] = {
@@ -318,10 +318,11 @@ static void showCursorBuffer(ASurfaceControl* control, AHardwareBuffer* buffer) 
     ASurfaceTransaction_delete(transaction);
 }
 
-bool Renderer::init(JavaVM* vm, struct lorie_shared_server_state* sharedState) {
+bool Renderer::init(JavaVM* vm, struct lorie_shared_server_state* sharedState, const lorieRendererHost* rendererHost) {
     pthread_mutexattr_t recursive;
     jvm = vm;
     shared = sharedState;
+    host = rendererHost;
 
     pthread_mutexattr_init(&recursive);
     pthread_mutexattr_settype(&recursive, PTHREAD_MUTEX_RECURSIVE);
@@ -858,11 +859,15 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
 
     int alignedExpectedW = expectedW - (expectedW % CVT_H_GRANULARITY);
 
-    if (!expectedW || !expectedH || desc->height != expectedH ||
-        (desc->width != alignedExpectedW && desc->width != expectedW)) {
+    int32_t contentW = desc->width, contentH = desc->height;
+    if (host->contentSize)
+        host->contentSize(desc->id, &contentW, &contentH);
+
+    if (!expectedW || !expectedH || contentH != expectedH ||
+        (contentW != alignedExpectedW && contentW != expectedW)) {
         log("Buffer %llu is not of expected size, expecting %dx%d or %dx%d, got %dx%d",
             (unsigned long long) rootWindowTextureID, alignedExpectedW, expectedH, expectedW, expectedH,
-            desc->width, desc->height);
+            contentW, contentH);
         // Otherwise rendererShouldWait sees drawRequested or a pending cursor update and busy-spins
         // retrying this same mismatch instead of waiting for the buffer of the requested size.
         drawRequested = FALSE;
@@ -893,7 +898,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
         renderViewportY = (int) lroundf(centerY - (float) renderViewportH / 2.f);
     }
 
-    auto sourceWidth = (float) desc->width, sourceHeight = (float) desc->height;
+    auto sourceWidth = (float) contentW, sourceHeight = (float) contentH;
     auto logicalSourceWidth = (float) expectedW, logicalSourceHeight = (float) expectedH;
     if (zoomPercent > 100) {
         float requestedScale = (float) zoomPercent / 100.f;
@@ -956,7 +961,7 @@ void Renderer::redrawLocked(bool* waitingForBuffers) {
     // We should signal X server to not use root window while we actively copy it
     lockServerState(this);
     if (drawRequested)
-        lorieSyncRootForGpu(desc->id);
+        host->syncForGpu(desc->id);
     drawRequested = FALSE;
 
     LorieBuffer_bindTexture(buffer);
